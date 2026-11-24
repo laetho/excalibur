@@ -272,6 +272,16 @@ export function NewFolder(location: $models.FileLocation, name: string): $Cancel
     return $Call.ByID(1787362873, location, name);
 }
 
+/**
+ * OpenBoardInGroup opens a board that lives in another folder or bucket. It
+ * switches and selects in one step: activating the group first would deselect
+ * the open board and reload the sidebar, and the user would watch the group
+ * close, spin, reopen and only then open the board.
+ */
+export function OpenBoardInGroup(sourceID: string, groupID: string, boardID: string): $CancellablePromise<void> {
+    return $Call.ByID(68939799, sourceID, groupID, boardID);
+}
+
 export function OpenLink(rawURL: string): $CancellablePromise<void> {
     return $Call.ByID(3484688677, rawURL);
 }

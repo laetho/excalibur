@@ -446,6 +446,23 @@ func (a *App) watchSharedLibraryLocked() {
 	}
 }
 
+// OpenBoardInGroup opens a board that lives in another folder or bucket. It
+// switches and selects in one step: activating the group first would deselect
+// the open board and reload the sidebar, and the user would watch the group
+// close, spin, reopen and only then open the board.
+func (a *App) OpenBoardInGroup(sourceID, groupID, boardID string) error {
+	if err := a.savePending(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.store.openBoardInGroup(sourceID, groupID, boardID); err != nil {
+		return err
+	}
+	a.emitSnapshotLocked()
+	return a.openSelectedLocked()
+}
+
 func (a *App) SelectBoard(id string) error {
 	if err := a.savePending(); err != nil {
 		return err

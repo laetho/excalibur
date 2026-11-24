@@ -287,37 +287,70 @@ func (s *Store) refreshBuckets() error {
 	return errors.Join(errs...)
 }
 
-func (s *Store) activateSource(sourceID, groupID string) error {
+// checkGroup validates a folder or bucket and returns the group to use, which
+// defaults to the first local folder.
+func (s *Store) checkGroup(sourceID, groupID string) (string, error) {
 	if sourceID == localSourceID {
 		if groupID == "" {
 			groupID = s.localFolders[0]
 		}
 		if !slices.Contains(s.localFolders, groupID) {
-			return errors.New("unknown local folder")
+			return "", errors.New("unknown local folder")
 		}
-	} else {
-		id := strings.TrimPrefix(sourceID, "nats:")
-		found := false
-		for _, server := range s.prefs.NatsServers {
-			if server.ID != id {
-				continue
-			}
-			for _, bucket := range server.Buckets {
-				if bucket == groupID {
-					found = true
-					break
-				}
+		return groupID, nil
+	}
+	id := strings.TrimPrefix(sourceID, "nats:")
+	for _, server := range s.prefs.NatsServers {
+		if server.ID != id {
+			continue
+		}
+		for _, bucket := range server.Buckets {
+			if bucket == groupID {
+				return groupID, nil
 			}
 		}
-		if !found {
-			return errors.New("unknown NATS bucket")
-		}
+	}
+	return "", errors.New("unknown NATS bucket")
+}
+
+func (s *Store) activateSource(sourceID, groupID string) error {
+	groupID, err := s.checkGroup(sourceID, groupID)
+	if err != nil {
+		return err
 	}
 	s.activeSource, s.activeGroup, s.selection = sourceID, groupID, ""
 	s.prefs.ActiveSource, s.prefs.ActiveGroup, s.prefs.LastBoard = sourceID, groupID, ""
 	if err := s.scan(); err != nil {
 		return err
 	}
+	s.savePrefs()
+	return nil
+}
+
+// openBoardInGroup switches to a folder or bucket and opens one of its boards in
+// a single step. Activating the group and then selecting the board deselects the
+// open board in between, so the sidebar repaints an empty selection, reloads the
+// group and only then shows the board.
+func (s *Store) openBoardInGroup(sourceID, groupID, boardID string) error {
+	groupID, err := s.checkGroup(sourceID, groupID)
+	if err != nil {
+		return err
+	}
+	if boardID == "" {
+		return errors.New("board not found")
+	}
+	s.activeSource, s.activeGroup, s.selection = sourceID, groupID, boardID
+	if err := s.scan(); err != nil {
+		return err
+	}
+	// scan drops a selection the group does not contain, so this also covers a
+	// board that was removed between the listing and the click.
+	if s.board(boardID) == nil {
+		s.prefs.ActiveSource, s.prefs.ActiveGroup, s.prefs.LastBoard = sourceID, groupID, ""
+		s.savePrefs()
+		return errors.New("board not found")
+	}
+	s.prefs.ActiveSource, s.prefs.ActiveGroup, s.prefs.LastBoard = sourceID, groupID, boardID
 	s.savePrefs()
 	return nil
 }

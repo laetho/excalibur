@@ -44,6 +44,7 @@ import {
   onAIStream,
   onMenu,
   onStoreChanged,
+  openBoardInGroup,
   removeNatsServer,
   updateNatsServer,
   refreshBuckets,
@@ -253,6 +254,38 @@ export default function Shell() {
       })
       .catch((err: unknown) => {
         log('error', `Could not switch source: ${String(err)}`)
+        finish()
+      })
+  }, [])
+
+  /**
+   * Opens a board that lives in another folder or bucket. The switch and the
+   * selection happen in one backend call, and the sidebar is left untouched
+   * until it lands: showing the switch first (`switchingSource`) collapses the
+   * group, spins, reopens it, and only then opens the board — a second of
+   * flashing for a click that should be one repaint.
+   */
+  const handleOpenBoardInGroup = useCallback((sourceId: string, groupId: string, boardId: string) => {
+    const current = snapshotRef.current
+    if (!current) return
+    if (current.activeSource === sourceId && current.activeGroup === groupId) {
+      selectBoard(boardId).catch((err: unknown) => log('error', `Could not open the board: ${String(err)}`))
+      return
+    }
+    // One switch at a time.
+    if (switchingRef.current) return
+    const key = `${sourceId}\u0000${groupId}`
+    switchingRef.current = key
+    const finish = () => {
+      if (switchingRef.current !== key) return
+      switchingRef.current = null
+    }
+    openBoardInGroup(sourceId, groupId, boardId)
+      .then(() => {
+        setTimeout(finish, 2000) // safety net if the snapshot never arrives
+      })
+      .catch((err: unknown) => {
+        log('error', `Could not open the board: ${String(err)}`)
         finish()
       })
   }, [])
@@ -600,12 +633,7 @@ export default function Shell() {
         syncStatus={null}
         now={now}
         draggable={false}
-        onSelect={() => {
-          // The board belongs to another group, so switch there before selecting it.
-          void Promise.resolve(handleActivateSource(sourceId, groupId))
-            .then(() => selectBoard(board.id))
-            .catch((err: unknown) => log('error', `Could not open “${board.name}”: ${String(err)}`))
-        }}
+        onSelect={() => handleOpenBoardInGroup(sourceId, groupId, board.id)}
       />
     ))
   }
@@ -1120,11 +1148,23 @@ function SourceTree({
                 onToggleFolded(source.id, group.id)
                 return
               }
-              // Activating a group opens it, even if it was folded while open.
-              if (isFolded) onToggleFolded(source.id, group.id)
+              // A folded group's header unfolds it and opens it.
+              if (isFolded) {
+                onToggleFolded(source.id, group.id)
+                onActivateSource(source.id, group.id)
+                return
+              }
+              // Closing an expanded group must not activate it. Activation makes
+              // the group current, which sets `loading`, and the row reopens as
+              // soon as the boards arrive — so the close would need a second
+              // click to stick.
+              if (groupOpenMode === 'multi' && isExpanded) {
+                onToggleExpanded(source.id, group.id)
+                return
+              }
               // One at a time closes the previous group by construction; opening
               // freely keeps the previous ones open, so this one joins them.
-              if (groupOpenMode === 'multi' && !isExpanded) onToggleExpanded(source.id, group.id)
+              if (groupOpenMode === 'multi') onToggleExpanded(source.id, group.id)
               onActivateSource(source.id, group.id)
             }}
           >

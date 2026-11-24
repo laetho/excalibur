@@ -282,6 +282,8 @@ export const addBucket = (sourceId: string, bucket: string) => app().AddBucket(s
 export const deleteBucket = (sourceId: string, bucket: string) => app().DeleteBucket(sourceId, bucket)
 /** Switches the sidebar's active source/group (a local folder or a NATS bucket). */
 export const activateSource = (sourceId: string, groupId: string) => app().ActivateSource(sourceId, groupId)
+/** Switches to a folder or bucket and opens one of its boards in a single step. */
+export const openBoardInGroup = (sourceId: string, groupId: string, boardId: string) => app().OpenBoardInGroup(sourceId, groupId, boardId)
 /** Expands or collapses a folder or bucket so its boards stay beside the active group. */
 export const toggleGroupExpanded = (sourceId: string, groupId: string) => app().ToggleGroupExpanded(sourceId, groupId)
 /** Sets whether the sidebar opens one folder at a time or keeps several open. */

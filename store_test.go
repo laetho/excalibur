@@ -142,6 +142,57 @@ func TestLocalBoardLifecycle(t *testing.T) {
 	}
 }
 
+// Opening a board in another folder must switch and select in one step. Doing it
+// in two showed the user the group collapsing, reloading and reopening before the
+// board opened, because activating a group clears the selection first.
+func TestOpenBoardInGroupSelectsWithoutClearingFirst(t *testing.T) {
+	store := testStore(t)
+	if err := store.createBoard("First"); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(t.TempDir(), "more boards")
+	if err := store.addLocalFolder(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.createBoard("Second"); err != nil {
+		t.Fatal(err)
+	}
+	// Browse the first folder again, as the user would before clicking across.
+	if err := store.activateSource(localSourceID, store.localFolders[0]); err != nil {
+		t.Fatal(err)
+	}
+	store.setSelection("First.excalidraw")
+
+	if err := store.openBoardInGroup(localSourceID, second, "Second.excalidraw"); err != nil {
+		t.Fatal(err)
+	}
+	if store.activeGroup != second || store.selection != "Second.excalidraw" {
+		t.Fatalf("after open: active %q selection %q", store.activeGroup, store.selection)
+	}
+	if store.prefs.LastBoard != "Second.excalidraw" || store.prefs.ActiveGroup != second {
+		t.Fatalf("prefs: last board %q active group %q", store.prefs.LastBoard, store.prefs.ActiveGroup)
+	}
+	if store.board("Second.excalidraw") == nil {
+		t.Fatal("the opened board is not in the listing")
+	}
+
+	// A board that is gone leaves the group active with nothing selected.
+	if err := store.openBoardInGroup(localSourceID, second, "Gone.excalidraw"); err == nil {
+		t.Fatal("opening a missing board succeeded")
+	}
+	if store.selection != "" || store.prefs.LastBoard != "" {
+		t.Fatalf("after a missing board: selection %q prefs %q", store.selection, store.prefs.LastBoard)
+	}
+
+	// An unknown group is rejected without touching the active one.
+	if err := store.openBoardInGroup(localSourceID, filepath.Join(t.TempDir(), "nope"), "Second.excalidraw"); err == nil {
+		t.Fatal("opening in an unknown folder succeeded")
+	}
+	if store.activeGroup != second {
+		t.Fatalf("active group after a rejected switch = %q", store.activeGroup)
+	}
+}
+
 func TestMultipleLocalFolders(t *testing.T) {
 	store := testStore(t)
 	first := store.localFolders[0]
