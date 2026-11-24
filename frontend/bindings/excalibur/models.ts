@@ -75,6 +75,14 @@ export interface CollabJoinResult {
     "replayThroughSequence": string;
 
     /**
+     * Whether the update at the caller's baseline is still retained. A warm
+     * reopen resumes its consumer there, so a false value means the renderer's
+     * remembered scene is missing updates that are no longer replayable and it
+     * must fall back to a cold open (a fresh snapshot) instead.
+     */
+    "baselineRetained": boolean;
+
+    /**
      * Durable local updates that have not yet received a JetStream publish ACK.
      */
     "pendingLocalUpdates": number;

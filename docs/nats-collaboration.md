@@ -243,6 +243,49 @@ Events authored by the same peer are also reconciled during retained replay.
 They may be harmless live echoes, but after reopening they can be newer than the
 loaded snapshot and must not be discarded.
 
+## Warm reopen
+
+Switching between remote boards is slow on large boards because leaving a board
+destroys its collaboration session and reopening rebuilds it from scratch: the
+renderer fetches the whole materialized snapshot and then replays every retained
+update since it. A 10-minute warm window short-circuits that for boards you come
+back to quickly.
+
+When a collaborative board is closed, the renderer serializes its current scene
+and records where it left off in the stream. Reopening the same board within the
+window skips the snapshot fetch and replays only the updates that arrived while
+it was closed.
+
+| Aspect | Behaviour |
+| --- | --- |
+| Window | 10 minutes, in memory only; nothing survives a restart |
+| Subscriptions | None held while a board is closed — the ephemeral consumer is closed by `CollabLeave`, exactly as before |
+| Reopen | Skips the snapshot fetch; joins at the remembered stream sequence and replays only the missed tail |
+| Renderer cache | The last serialized scene per document, under a 64 MiB byte budget with LRU eviction and the same 10-minute TTL |
+| Authority | Never authoritative — expiry, eviction, a cache miss, or any mismatch falls back to a cold open |
+
+The position is keyed by the stable document ID, so a rename does not invalidate
+it. Removing a server, deleting a bucket, or trashing the board drops the
+matching entries; a stale or mismatched entry is dropped on the next open.
+
+Two invariants keep the renderer cache from ever degrading the scene. An empty
+scene is never cached and an empty cached scene is never mounted — a warm resume
+replays only the tail, so a blank cached scene could not refill itself. And the
+cached scene is only used for the document the canvas actually holds: the
+`canvas:open` event and the collaboration route arrive from separate renders, so
+the canvas compares the document ID carried by `canvas:open` with the route and
+waits for them to agree before it joins, rather than seeding one board's
+elements into another document's reconciliation.
+
+If the remembered position is no longer retained — the update at that sequence
+was compacted away or aged out — JetStream would silently deliver from the
+oldest survivor and the consumer-delivery counter would still look contiguous,
+so the renderer would resume from a scene missing updates with no error. To
+prevent that, the join fetches the exact message at the remembered sequence and
+reports whether it still exists (`baselineRetained`). A warm position that is
+gone falls back to a cold open, and that fallback is attempted at most once per
+mounted board, so a genuinely broken document does not loop forever.
+
 ## Object chunking
 
 New objects are written with 512 KiB chunks instead of the library default of

@@ -62,6 +62,22 @@ const (
 	applicationZoomStep    = 0.1
 )
 
+// warmDocumentTTL is how long a closed collaborative board's canvas position is
+// remembered so reopening it can skip the snapshot fetch and replay only what
+// arrived while it was closed. It is memory only: no subscription is held while
+// the board is closed.
+const warmDocumentTTL = 10 * time.Minute
+
+// warmDocument is where a closed collaborative board's canvas left off, so
+// reopening it within warmDocumentTTL can skip the snapshot fetch and replay
+// only what arrived while it was closed.
+type warmDocument struct {
+	sourceID string
+	bucket   string
+	sequence uint64
+	at       time.Time
+}
+
 type App struct {
 	ctx        context.Context
 	wailsApp   *application.App
@@ -80,7 +96,12 @@ type App struct {
 	// Durable collaboration messages are acknowledged only after the renderer
 	// confirms it received and validated the Wails event. This closes the final
 	// event-loss window between Go and the browser.
-	collabPending  map[string]*nats.Msg
+	collabPending map[string]*nats.Msg
+	// warm remembers where a closed collaborative board's canvas left off, so
+	// reopening it within warmDocumentTTL can resume from that stream sequence
+	// instead of fetching the snapshot again. Guarded by mu; holds no
+	// subscriptions, so shutdown has nothing to release.
+	warm           map[string]warmDocument
 	outboxMu       sync.Mutex
 	outboxPath     string
 	collabOutbox   map[string]collabOutboxEntry
@@ -103,6 +124,7 @@ func newApp() *App {
 		collabPending: map[string]*nats.Msg{},
 		collabOutbox:  map[string]collabOutboxEntry{},
 		thumbCache:    map[string]thumbCacheEntry{},
+		warm:          map[string]warmDocument{},
 		outboxWake:    make(chan struct{}, 1),
 		stop:          make(chan struct{}),
 	}
@@ -165,6 +187,7 @@ func (a *App) ServiceShutdown() error {
 	a.collabPending = map[string]*nats.Msg{}
 	a.subMu.Unlock()
 	a.mu.Lock()
+	a.warm = map[string]warmDocument{}
 	if a.store != nil {
 		a.store.close()
 	}
@@ -179,6 +202,10 @@ func (a *App) prepareShutdown() error {
 	if err := a.savePending(); err != nil {
 		return err
 	}
+	// Warm positions are memory only and never survive a restart.
+	a.mu.Lock()
+	a.warm = map[string]warmDocument{}
+	a.mu.Unlock()
 	a.shutdownReady.Store(true)
 	return nil
 }
@@ -329,25 +356,62 @@ func (a *App) savePending() error {
 }
 
 func (a *App) openSelectedLocked() error {
+	started := time.Now()
+	warm := false
+	defer func() {
+		log.Printf("canvas open: board=%q warm=%v took=%s", a.store.selection, warm, time.Since(started))
+	}()
 	board := a.store.board(a.store.selection)
 	if board == nil {
 		return nil
+	}
+	var view *Viewport
+	if saved, ok := a.store.prefs.Viewports[a.store.viewportKey(board.ID)]; ok {
+		copy := saved
+		view = &copy
+	}
+	// A warm reopen skips the snapshot fetch: the renderer still holds the scene
+	// and only needs to replay the updates that arrived while the board was
+	// closed. The entry is memory only and expires after warmDocumentTTL.
+	if board.DocumentID != "" && !a.store.isLocal() {
+		if entry, ok := a.warm[board.DocumentID]; ok {
+			if time.Since(entry.at) < warmDocumentTTL && entry.sourceID == a.store.activeSource && entry.bucket == a.store.activeGroup {
+				warm = true
+				a.emit("canvas:open", map[string]any{
+					"name":             board.Name,
+					"json":             "",
+					"view":             view,
+					"snapshotSequence": strconv.FormatUint(entry.sequence, 10),
+					"warm":             true,
+					"documentId":       board.DocumentID,
+					"sourceId":         a.store.activeSource,
+					"bucket":           a.store.activeGroup,
+				})
+				library, err := a.store.library()
+				if err == nil {
+					a.emit("canvas:set-library", map[string]any{"json": library})
+					a.watchSharedLibraryLocked()
+				}
+				return err
+			}
+			// Stale, or the board moved to another source/bucket: forget it and
+			// fall through to the ordinary cold open.
+			delete(a.warm, board.DocumentID)
+		}
 	}
 	data, snapshotSequence, err := a.store.readBoardState(*board)
 	if err != nil {
 		return err
 	}
 	a.store.known[board.ID] = append([]byte(nil), data...)
-	var view *Viewport
-	if saved, ok := a.store.prefs.Viewports[a.store.viewportKey(board.ID)]; ok {
-		copy := saved
-		view = &copy
-	}
 	a.emit("canvas:open", map[string]any{
 		"name":             board.Name,
 		"json":             string(data),
 		"view":             view,
 		"snapshotSequence": strconv.FormatUint(snapshotSequence, 10),
+		// Always present, warm or cold: the renderer must be able to tell which
+		// document the board it holds belongs to before it joins a route.
+		"documentId": board.DocumentID,
 	})
 	library, err := a.store.library()
 	if err == nil {
@@ -415,6 +479,8 @@ func (a *App) RenameBoard(id, name string) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// No warm invalidation here: the warm map is keyed by the stable document ID,
+	// which a rename does not change.
 	wasOpen := a.store.selection == id
 	if err := a.store.renameBoard(id, name); err != nil {
 		return err
@@ -444,6 +510,10 @@ func (a *App) TrashBoard(id string) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// The document no longer exists, so a warm reopen of it must not be possible.
+	if board := a.store.board(id); board != nil && board.DocumentID != "" {
+		delete(a.warm, board.DocumentID)
+	}
 	if err := a.store.trashBoard(id); err != nil {
 		return err
 	}
@@ -887,6 +957,8 @@ func (a *App) RemoveNatsServer(id string) error {
 }
 
 func (a *App) clearNatsSubscriptions(id string) {
+	// Callers hold a.mu, so a.warm is safe to touch directly.
+	a.deleteWarmForSourceLocked("nats:" + id)
 	prefix := "nats:" + id + "\x00"
 	a.subMu.Lock()
 	defer a.subMu.Unlock()
@@ -894,6 +966,24 @@ func (a *App) clearNatsSubscriptions(id string) {
 		if strings.HasPrefix(key, prefix) {
 			_ = subscription.Unsubscribe()
 			delete(a.subscriptions, key)
+		}
+	}
+}
+
+// deleteWarmForSourceLocked drops every warm entry for a source. Callers hold a.mu.
+func (a *App) deleteWarmForSourceLocked(sourceID string) {
+	for documentID, entry := range a.warm {
+		if entry.sourceID == sourceID {
+			delete(a.warm, documentID)
+		}
+	}
+}
+
+// deleteWarmForBucketLocked drops every warm entry for a source+bucket. Callers hold a.mu.
+func (a *App) deleteWarmForBucketLocked(sourceID, bucket string) {
+	for documentID, entry := range a.warm {
+		if entry.sourceID == sourceID && entry.bucket == bucket {
+			delete(a.warm, documentID)
 		}
 	}
 }
@@ -928,6 +1018,9 @@ func (a *App) DeleteBucket(sourceID, bucket string) error {
 }
 
 func (a *App) clearNatsBucketSubscriptions(sourceID, bucket string) {
+	a.mu.Lock()
+	a.deleteWarmForBucketLocked(sourceID, bucket)
+	a.mu.Unlock()
 	prefix := sourceID + "\x00" + bucket + "\x00"
 	a.subMu.Lock()
 	defer a.subMu.Unlock()
@@ -1492,7 +1585,11 @@ func (a *App) CollabJoin(sourceID, bucket, documentID, subscriberID, baselineSeq
 	result := CollabJoinResult{
 		SnapshotSequence:      strconv.FormatUint(snapshotSequence, 10),
 		ReplayThroughSequence: strconv.FormatUint(snapshotSequence, 10),
-		PendingLocalUpdates:   pendingLocalUpdates,
+		// Assume the baseline is retained until the retained log proves
+		// otherwise below. A wrong "no gap" only costs a slow resume, while a
+		// wrong "gap" would force a snapshot fetch on every reopen.
+		BaselineRetained:    true,
+		PendingLocalUpdates: pendingLocalUpdates,
 	}
 	if snapshotData != nil {
 		text := string(snapshotData)
@@ -1572,7 +1669,8 @@ func (a *App) CollabJoin(sourceID, bucket, documentID, subscriberID, baselineSeq
 	}
 	a.subscriptions[key] = updates
 	a.subscriptions[key+"\x00presence"] = presence
-	if last, lastErr := client.js.GetLastMsg(stream, collabUpdateSubject(bucket, documentID)); lastErr == nil {
+	last, lastErr := client.js.GetLastMsg(stream, collabUpdateSubject(bucket, documentID))
+	if lastErr == nil {
 		result.ReplayThroughSequence = strconv.FormatUint(last.Sequence, 10)
 	} else if !errors.Is(lastErr, nats.ErrMsgNotFound) {
 		_ = updates.Unsubscribe()
@@ -1580,6 +1678,17 @@ func (a *App) CollabJoin(sourceID, bucket, documentID, subscriberID, baselineSeq
 		delete(a.subscriptions, key)
 		delete(a.subscriptions, key+"\x00presence")
 		return CollabJoinResult{}, lastErr
+	}
+	// A warm reopen resumes this consumer at the caller's baseline. If that exact
+	// update is no longer retained, JetStream silently starts at the oldest
+	// survivor instead and the renderer would resume from a scene that is missing
+	// updates, with no delivery gap for it to detect. Ask for the precise sequence
+	// rather than reading the oldest survivor, which cannot tell a gap apart from
+	// a document whose log simply starts late.
+	if lastErr == nil && last.Sequence > snapshotSequence {
+		if _, gapErr := client.js.GetMsg(stream, snapshotSequence+1); gapErr != nil {
+			result.BaselineRetained = false
+		}
 	}
 	return result, nil
 }
@@ -1612,6 +1721,46 @@ func (a *App) CollabAck(sourceID, bucket, documentID, subscriberID, sequence str
 	// A normal ACK is safe here: if its protocol publish is lost, JetStream
 	// redelivers the update and renderer reconciliation is idempotent.
 	return msg.Ack()
+}
+
+// CollabWarm records where a closed board's canvas left off so reopening it
+// soon can resume from that stream sequence instead of the snapshot. An empty
+// or zero sequence forgets the document instead, which is how the renderer
+// falls back to a cold open when it no longer holds the scene. This holds no
+// subscriptions, so shutdown has nothing to release.
+func (a *App) CollabWarm(sourceID, bucket, documentID, sequenceText string) error {
+	if sourceID == localSourceID {
+		return nil
+	}
+	if !validDocumentID(documentID) {
+		return nil
+	}
+	sequence, err := strconv.ParseUint(sequenceText, 10, 64)
+	// Forgetting is keyed by the document alone, whatever source and bucket the
+	// renderer has at hand: a forget that silently did nothing would leave the
+	// backend re-emitting a warm open and looping.
+	if err != nil || sequence == 0 {
+		a.mu.Lock()
+		delete(a.warm, documentID)
+		a.mu.Unlock()
+		return nil
+	}
+	if bucket == "" {
+		return nil
+	}
+	a.mu.Lock()
+	// Lazy prune: expired entries are otherwise only dropped when that specific
+	// board is reopened, so a long session would accumulate one entry per board
+	// ever visited. This runs only when a new position is stored, so no timer.
+	now := time.Now()
+	for id, entry := range a.warm {
+		if now.Sub(entry.at) >= warmDocumentTTL {
+			delete(a.warm, id)
+		}
+	}
+	a.warm[documentID] = warmDocument{sourceID, bucket, sequence, now}
+	a.mu.Unlock()
+	return nil
 }
 
 // CollabLeave stops consuming a document while its canvas is closed. Without

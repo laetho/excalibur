@@ -37,6 +37,7 @@ import {
   collabRenewLock,
   collabSend,
   collabSnapshot,
+  collabWarm,
   log,
 	  onAICanvasOperations,
   onCanvasOpen,
@@ -55,6 +56,7 @@ import {
 import { FILE_CHOSEN_EVENT } from './shims/browser-fs-access'
 import { avatarImageUrl, isAvatarEmoji, peerColor } from './collabIdentity'
 import { RemoteCursors, type RemoteCursorData } from './RemoteCursors'
+import { cacheScene, dropScene, takeScene } from './sceneCache'
 import { useToolbarRoom } from './toolbarRoom'
 
 const SAVE_DEBOUNCE_MS = 300
@@ -133,7 +135,7 @@ type CollabMessage =
   /** `peerId` started or stopped following `target`; re-sent as a heartbeat while following. */
   | { type: 'follow'; peerId: string; nickname?: string; target: string; action: 'FOLLOW' | 'UNFOLLOW' }
 
-type OpenBoard = { name: string; data: ImportedDataState; key: number; library: LibraryItems; snapshotSequence: string }
+type OpenBoard = { name: string; data: ImportedDataState; key: number; library: LibraryItems; snapshotSequence: string; documentId?: string; warm?: boolean }
 
 /**
  * How to place the view once a board has loaded: at its remembered viewport, or zoomed to fit
@@ -440,6 +442,17 @@ export default function Canvas({
   const collabDocumentId = collab?.documentId ?? null
 
   const api = useRef<ExcalidrawImperativeAPI | null>(null)
+  /**
+   * The `OpenBoard.key` that `api.current` belongs to. `teardownCollab` cannot
+   * clear `api.current`, and the new Excalidraw only reassigns it when its
+   * `excalidrawAPI` callback runs, so a join that races a board switch can still
+   * be looking at the previous board's instance. Reading the wrong instance
+   * seeds the reconciled scene (and the warm cache) with the wrong board's
+   * elements, which shows up as a blank canvas that no replay ever refills.
+   */
+  const apiBoardKey = useRef<number | null>(null)
+  /** When the current `canvas:open` arrived, and whether it was a warm reopen. */
+  const openTiming = useRef<{ at: number; warm: boolean }>({ at: 0, warm: false })
   /** Immutable routing identity for the mounted collaboration session. */
   const collabSession = useRef<CollabSession | null>(null)
   const collabGeneration = useRef(0)
@@ -481,6 +494,8 @@ export default function Canvas({
   const appStateVersion = useRef<AppStateVersion>({ counter: 0, peerId })
   const hasModernAppStateVersion = useRef(false)
   const publishedAppStateVersion = useRef<AppStateVersion>({ counter: -1, peerId: '' })
+  /** One-shot guard so a warm board whose position is no longer retained falls back to a cold open exactly once, not in a loop. */
+  const warmColdReopenAttempted = useRef(false)
   const collabMessageCounter = useRef(0)
   /** File versions already stored in ObjectStore for this document. */
   const uploadedFileRefs = useRef<Map<string, string>>(new Map())
@@ -595,6 +610,22 @@ export default function Canvas({
     showCollabRepairing(message)
     setCollabSynchronizing(true)
     collabJoinReady.current = false
+    // A warm board reuses the same session and would rejoin at the same stale
+    // snapshot sequence, so a repeated failure can never repair itself. Drop the
+    // cached scene, forget the warm position, and force one cold reopen instead.
+    const currentBoard = boardRef.current
+    if (currentBoard?.warm && !warmColdReopenAttempted.current) {
+      warmColdReopenAttempted.current = true
+      const session = collabSession.current
+      if (session) {
+        dropScene(session.documentId)
+        collabWarm(session.sourceId, session.bucket, session.documentId, '0')
+          .catch(() => undefined)
+          .then(() => canvasReady())
+          .catch((err: unknown) => log('error', `Could not reopen ${currentBoard.name}: ${String(err)}`))
+      }
+      return
+    }
     // Back off persistent corruption/missing-blob failures instead of spinning
     // a tight join/replay loop. Repeated failures coalesce onto this timer.
     if (joinRetryTimer.current) return
@@ -1625,13 +1656,88 @@ export default function Canvas({
   useEffect(() => {
     let key = 0
     const unlistens: Promise<() => void>[] = [
-      onCanvasOpen(({ name, json, view, snapshotSequence }) => {
+      onCanvasOpen(({ name, json, view, snapshotSequence, warm, documentId, sourceId, bucket }) => {
+        openTiming.current = { at: performance.now(), warm: Boolean(warm) }
         // Commit the final coalesced state for the board being left.
         if (collabScene.current || pending.current) flush()
         pending.current = null
+        // A fresh mount may attempt the warm-to-cold fallback again.
+        warmColdReopenAttempted.current = false
+        // Remember where a closed collaborative board left off so reopening it
+        // soon can resume from that stream sequence instead of the snapshot.
+        // serializeCollabSnapshot retains deleted elements/tombstones and the
+        // appState version, which is what a resumed scene needs.
+        const session = collabSession.current
+        const leavingScene = collabScene.current
+        if (session && leavingScene) {
+          if (leavingScene.elements.length === 0) {
+            // Never cache an empty scene. Serving one back produces a blank board
+            // that a warm resume cannot refill, because it deliberately replays
+            // only the tail instead of fetching a snapshot.
+            log('error', `Refusing to cache an empty scene for ${name}; the next open will be cold`)
+            dropScene(session.documentId)
+            collabWarm(session.sourceId, session.bucket, session.documentId, '0').catch(() => undefined)
+          } else {
+            const serializeStarted = performance.now()
+            const cached = serializeCollabSnapshot(leavingScene, appStateVersion.current)
+            cacheScene(session.documentId, cached, collabSequence.current.toString())
+            log('info', `Warm cache wrote ${leavingScene.elements.length} elements (${Math.round(cached.length / 1024)} KiB) in ${(performance.now() - serializeStarted).toFixed(0)}ms`)
+            collabWarm(session.sourceId, session.bucket, session.documentId, collabSequence.current.toString()).catch((err: unknown) =>
+              log('error', `Could not record the collaboration position: ${String(err)}`),
+            )
+          }
+        }
         try {
+          if (warm && documentId) {
+            const cached = takeScene(documentId)
+            const cachedData = cached ? (parseBoard(cached.json) as CollabSnapshotData) : null
+            const cachedElements = cachedData?.elements ?? []
+            if (cached && cachedData && cachedElements.length > 0) {
+              const data = cachedData
+              // Leave a trail: a blank canvas after a switch is almost always a
+              // cached scene that lost its elements, and the count says so.
+              log('info', `Warm reopen of ${name} from ${cachedElements.length} cached elements at sequence ${cached.sequence}`)
+              setBoard({ name, data, key: ++key, library: library.current, snapshotSequence: cached.sequence, documentId, warm: true })
+              setPersistenceStatus('idle')
+              boardNameRef.current = name
+              lastVersion.current = null
+              lastBackground.current = data.appState?.viewBackgroundColor
+              trackingView.current = false
+              lastView.current = null
+              initialView.current = {
+                saved: isViewport(view) ? view : null,
+                hasContent: (data.elements ?? []).some((e) => !e.isDeleted),
+              }
+              teardownCollab()
+              // Restore the appState clock from the cached scene so this client's
+              // appState edits (e.g. background colour) start from the version the
+              // scene was saved at, not from zero, which would lose against peers.
+              // Same validation as the join path's remote appStateVersion.
+              const cachedVersion = data.collaboration?.appStateVersion
+              if (
+                cachedVersion &&
+                Number.isSafeInteger(cachedVersion.counter) &&
+                cachedVersion.counter >= 0 &&
+                typeof cachedVersion.peerId === 'string'
+              ) {
+                hasModernAppStateVersion.current = true
+                appStateClock.current = Math.max(appStateClock.current, cachedVersion.counter)
+                appStateVersion.current = cachedVersion
+              }
+              return
+            }
+            // The cached scene is gone or expired: forget the position and force
+            // a cold open from the store. Await the forget so the backend does
+            // not re-emit a warm request while we fall back.
+            log('info', `Warm reopen missed for ${name}; falling back to a cold open`)
+            collabWarm(sourceId ?? '', bucket ?? '', documentId, '0')
+              .catch(() => undefined)
+              .then(() => canvasReady())
+              .catch((err: unknown) => log('error', `Could not reopen ${name}: ${String(err)}`))
+            return
+          }
           const data = parseBoard(json)
-          setBoard({ name, data, key: ++key, library: library.current, snapshotSequence: snapshotSequence ?? '0' })
+          setBoard({ name, data, key: ++key, library: library.current, snapshotSequence: snapshotSequence ?? '0', documentId })
           setPersistenceStatus('idle')
           boardNameRef.current = name
           lastVersion.current = null
@@ -1755,6 +1861,12 @@ export default function Canvas({
   useEffect(() => {
     const currentBoard = boardRef.current
     if (!currentBoard || !collabSourceId || !collabBucket || !collabBoardId || !collabDocumentId) return
+    // `canvas:open` and the `collab` route arrive from different renders, so this
+    // effect can run with the new document id while the canvas still holds the
+    // board that was open before. Joining that pair would seed the reconciled
+    // scene — and the warm cache — with another board's elements. Wait for
+    // `canvas:open` to hand over the matching board instead.
+    if (currentBoard.documentId !== collabDocumentId) return
     setCollabSynchronizing(true)
     let session = collabSession.current
     if (
@@ -1777,7 +1889,10 @@ export default function Canvas({
         subscriberId: `${peerId}:${generation}`,
       }
       collabSession.current = session
-      const instance = api.current
+      // Only read the instance that belongs to the board being joined. Anything
+      // else is a leftover from the board just left, and its elements must never
+      // become this document's reconciled baseline.
+      const instance = apiBoardKey.current === currentBoard.key ? api.current : null
       const initialScene = instance
         ? {
             name: boardNameRef.current,
@@ -1807,6 +1922,21 @@ export default function Canvas({
         }
         collabOutboxPending.current = result.pendingLocalUpdates ?? 0
         collabReplayThrough.current = sequenceMax(0n, result.replayThroughSequence ?? result.snapshotSequence)
+        log('info', `Collab joined ${(performance.now() - openTiming.current.at).toFixed(0)}ms after open (warm=${openTiming.current.warm}, baseline=${currentBoard.snapshotSequence}, replayThrough=${result.replayThroughSequence}, snapshot=${Boolean(result.snapshot)}, buffered=${bufferedCollabEvents.current.length})`)
+        // A warm reopen joins at the remembered position + 1. If the retained log
+        // no longer reaches that position (it was compacted or aged out), JetStream
+        // silently delivers from the oldest survivor and the delivery counter still
+        // looks contiguous, so the gap detector never fires and the renderer would
+        // resume from a scene missing updates. The backend reports the exact check;
+        // fall back to a cold open, once per mounted board.
+        if (currentBoard.warm && result.baselineRetained === false && !warmColdReopenAttempted.current) {
+          warmColdReopenAttempted.current = true
+          log('error', `Warm reopen position is no longer retained for ${currentBoard.name}; falling back to a cold open`)
+          dropScene(session.documentId)
+          await collabWarm(session.sourceId, session.bucket, session.documentId, '0').catch(() => undefined)
+          await canvasReady()
+          return
+        }
         if (result.snapshot) {
           try {
             const data = parseBoard(result.snapshot) as CollabSnapshotData
@@ -2102,8 +2232,25 @@ export default function Canvas({
 
   const showCollabSync = Boolean(
     collabDocumentId &&
+    // A warm reopen already shows the scene reconciled at its remembered
+    // sequence, so there is no stale snapshot to cover while the tail replays.
+    // Repairs still surface through the persistent toast that
+    // `requestCollabReplay` raises.
+    !board?.warm &&
     (collabSynchronizing || collabSession.current?.documentId !== collabDocumentId || !collabJoinReady.current),
   )
+  // Measure the overlay the user actually sees, not the state that drives it.
+  const syncOverlayShownAt = useRef(0)
+  useEffect(() => {
+    if (showCollabSync) {
+      syncOverlayShownAt.current = performance.now()
+      return
+    }
+    if (syncOverlayShownAt.current) {
+      log('info', `Sync overlay was visible for ${(performance.now() - syncOverlayShownAt.current).toFixed(0)}ms`)
+      syncOverlayShownAt.current = 0
+    }
+  }, [showCollabSync])
   const syncStatus: SyncStatus | null =
     board && collabDocumentId && persistenceStatus !== 'idle' && !showCollabSync ? persistenceStatus : null
 
@@ -2134,6 +2281,8 @@ export default function Canvas({
         initialData={{ ...board.data, libraryItems: board.library }}
         excalidrawAPI={(instance) => {
           api.current = instance
+          apiBoardKey.current = board.key
+          log('info', `Canvas mounted ${(performance.now() - openTiming.current.at).toFixed(0)}ms after open (warm=${openTiming.current.warm})`)
         }}
         onChange={onChange}
         isCollaborating={Boolean(collabDocumentId)}

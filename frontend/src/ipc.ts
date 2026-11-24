@@ -111,6 +111,14 @@ export type OpenRequest = {
   json: string
   view: Viewport | null
   snapshotSequence: string
+  /** Warm reopen: json is empty and the scene comes from the renderer's cache. */
+  warm?: boolean
+  /** Warm reopen: the document id whose cached scene to mount. */
+  documentId?: string
+  /** Warm reopen: the source the cached scene belongs to (for forgetting on a miss). */
+  sourceId?: string
+  /** Warm reopen: the bucket the cached scene belongs to (for forgetting on a miss). */
+  bucket?: string
 }
 
 // MARK: - Morgan le Fayl types (mirror of the Go structs)
@@ -290,6 +298,8 @@ export const collabJoin = (sourceId: string, bucket: string, documentId: string,
   app().CollabJoin(sourceId, bucket, documentId, subscriberId, baselineSequence)
 /** Stops the per-document consumers so reopening can replay from its snapshot. */
 export const collabLeave = (sourceId: string, bucket: string, documentId: string, subscriberId: string) => app().CollabLeave(sourceId, bucket, documentId, subscriberId)
+/** Records where a closed board's canvas left off so reopening it soon can resume from that stream sequence. */
+export const collabWarm = (sourceId: string, bucket: string, documentId: string, sequence: string) => app().CollabWarm(sourceId, bucket, documentId, sequence)
 /** Confirms that the renderer received and validated one durable update. */
 export const collabAck = (sourceId: string, bucket: string, documentId: string, subscriberId: string, sequence: string) => app().CollabAck(sourceId, bucket, documentId, subscriberId, sequence)
 /** Appends a drawing update to JetStream and returns its stream sequence. */

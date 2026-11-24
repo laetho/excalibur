@@ -191,6 +191,11 @@ type CollabJoinResult struct {
 	// Last retained update for this document when the consumer was created.
 	// The renderer does not report catch-up before this sequence is applied.
 	ReplayThroughSequence string `json:"replayThroughSequence"`
+	// Whether the update at the caller's baseline is still retained. A warm
+	// reopen resumes its consumer there, so a false value means the renderer's
+	// remembered scene is missing updates that are no longer replayable and it
+	// must fall back to a cold open (a fresh snapshot) instead.
+	BaselineRetained bool `json:"baselineRetained"`
 	// Durable local updates that have not yet received a JetStream publish ACK.
 	PendingLocalUpdates int `json:"pendingLocalUpdates"`
 }

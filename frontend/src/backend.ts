@@ -57,11 +57,17 @@ export const collabSend = (sourceId: string, bucket: string, documentId: string,
 /** Subscribes to durable updates and returns the newest snapshot. */
 export const collabJoin = (sourceId: string, bucket: string, documentId: string, subscriberId: string, baselineSequence: string) => {
   if (isWails) return ipc.collabJoin(sourceId, bucket, documentId, subscriberId, baselineSequence)
-  return Promise.resolve({ snapshot: null, snapshotSequence: baselineSequence, replayThroughSequence: baselineSequence, pendingLocalUpdates: 0 })
+  return Promise.resolve({ snapshot: null, snapshotSequence: baselineSequence, replayThroughSequence: baselineSequence, baselineRetained: true, pendingLocalUpdates: 0 })
 }
 
 export const collabLeave = (sourceId: string, bucket: string, documentId: string, subscriberId: string) => {
   if (isWails) return ipc.collabLeave(sourceId, bucket, documentId, subscriberId)
+  return Promise.resolve()
+}
+
+/** Records where a closed board's canvas left off so reopening it soon can resume from that stream sequence. No-op in the SwiftUI app. */
+export const collabWarm = (sourceId: string, bucket: string, documentId: string, sequence: string) => {
+  if (isWails) return ipc.collabWarm(sourceId, bucket, documentId, sequence)
   return Promise.resolve()
 }
 

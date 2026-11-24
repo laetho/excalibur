@@ -188,6 +188,17 @@ export function CollabSnapshot(sourceID: string, bucket: string, boardID: string
     return $Call.ByID(2454112364, sourceID, bucket, boardID, documentID, sequenceText, jsonText, owner);
 }
 
+/**
+ * CollabWarm records where a closed board's canvas left off so reopening it
+ * soon can resume from that stream sequence instead of the snapshot. An empty
+ * or zero sequence forgets the document instead, which is how the renderer
+ * falls back to a cold open when it no longer holds the scene. This holds no
+ * subscriptions, so shutdown has nothing to release.
+ */
+export function CollabWarm(sourceID: string, bucket: string, documentID: string, sequenceText: string): $CancellablePromise<void> {
+    return $Call.ByID(2785976989, sourceID, bucket, documentID, sequenceText);
+}
+
 export function CopyBoardToSource(boardID: string, targetSource: string, targetGroup: string): $CancellablePromise<void> {
     return $Call.ByID(118086784, boardID, targetSource, targetGroup);
 }
