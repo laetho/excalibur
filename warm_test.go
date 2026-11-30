@@ -102,7 +102,10 @@ func TestWarmEntryExpires(t *testing.T) {
 	// A stale entry is dropped and the board falls through to the cold path
 	// (which needs a NATS server, so openSelectedLocked reports the failure).
 	app.warm[docID] = warmDocument{sourceID: "nats:a", bucket: "bucket", sequence: 42, at: time.Now().Add(-2 * warmDocumentTTL)}
-	if err := app.openSelectedLocked(); err == nil {
+	app.mu.Lock()
+	err := app.openSelectedLocked()
+	app.mu.Unlock()
+	if err == nil {
 		t.Fatal("openSelectedLocked should fail without a NATS server")
 	}
 	if _, ok := app.warm[docID]; ok {
@@ -111,7 +114,9 @@ func TestWarmEntryExpires(t *testing.T) {
 
 	// A fresh entry is kept: the warm branch uses it instead of the cold path.
 	app.warm[docID] = warmDocument{sourceID: "nats:a", bucket: "bucket", sequence: 42, at: time.Now()}
+	app.mu.Lock()
 	_ = app.openSelectedLocked()
+	app.mu.Unlock()
 	if _, ok := app.warm[docID]; !ok {
 		t.Fatal("a fresh warm entry was deleted")
 	}

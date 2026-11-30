@@ -22,8 +22,7 @@ func (s *Store) importBoardData(fileName string, data []byte) error {
 	if err := s.scan(); err != nil {
 		return err
 	}
-	s.setSelection(name + fileExtension)
-	return nil
+	return s.setSelection(name + fileExtension)
 }
 
 func (s *Store) importPaths(paths []string) error {
@@ -65,8 +64,7 @@ func (s *Store) addNatsServer(config NatsServerConfig) error {
 	config.Buckets = buckets
 	s.setClient(config.ID, client)
 	s.prefs.NatsServers = append(s.prefs.NatsServers, config)
-	s.savePrefs()
-	return nil
+	return s.savePrefs()
 }
 
 // updateNatsServer verifies the replacement connection before changing the
@@ -130,8 +128,7 @@ func (s *Store) updateNatsServer(config NatsServerConfig, keepPassword bool) err
 	if oldClient != nil {
 		oldClient.close()
 	}
-	s.savePrefs()
-	return nil
+	return s.savePrefs()
 }
 
 func (s *Store) removeNatsServer(id string) error {
@@ -169,8 +166,7 @@ func (s *Store) removeNatsServer(id string) error {
 			return err
 		}
 	}
-	s.savePrefs()
-	return nil
+	return s.savePrefs()
 }
 
 func (s *Store) addBucket(sourceID, bucket string) error {
@@ -197,8 +193,7 @@ func (s *Store) addBucket(sourceID, bucket string) error {
 			}
 		}
 		server.Buckets = append(server.Buckets, bucket)
-		s.savePrefs()
-		return nil
+		return s.savePrefs()
 	}
 	return fmt.Errorf("unknown NATS source %q", sourceID)
 }
@@ -239,8 +234,7 @@ func (s *Store) deleteBucket(sourceID, bucket string) error {
 				return err
 			}
 		}
-		s.savePrefs()
-		return nil
+		return s.savePrefs()
 	}
 	return fmt.Errorf("unknown NATS source %q", sourceID)
 }
@@ -282,7 +276,9 @@ func (s *Store) refreshBuckets() error {
 		}
 	}
 	if changed {
-		s.savePrefs()
+		if err := s.savePrefs(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -323,8 +319,7 @@ func (s *Store) activateSource(sourceID, groupID string) error {
 	if err := s.scan(); err != nil {
 		return err
 	}
-	s.savePrefs()
-	return nil
+	return s.savePrefs()
 }
 
 // openBoardInGroup switches to a folder or bucket and opens one of its boards in
@@ -347,12 +342,13 @@ func (s *Store) openBoardInGroup(sourceID, groupID, boardID string) error {
 	// board that was removed between the listing and the click.
 	if s.board(boardID) == nil {
 		s.prefs.ActiveSource, s.prefs.ActiveGroup, s.prefs.LastBoard = sourceID, groupID, ""
-		s.savePrefs()
+		if err := s.savePrefs(); err != nil {
+			return err
+		}
 		return errors.New("board not found")
 	}
 	s.prefs.ActiveSource, s.prefs.ActiveGroup, s.prefs.LastBoard = sourceID, groupID, boardID
-	s.savePrefs()
-	return nil
+	return s.savePrefs()
 }
 
 func (s *Store) copyBoardToSource(boardID, targetSource, targetGroup string) error {
@@ -429,7 +425,9 @@ func (s *Store) addLocalFolder(folder string) error {
 		// Don't leave a folder in the sidebar that couldn't be opened.
 		s.localFolders = s.localFolders[:len(s.localFolders)-1]
 		s.syncLocalFolderPrefs()
-		s.savePrefs()
+		if saveErr := s.savePrefs(); saveErr != nil {
+			return errors.Join(err, saveErr)
+		}
 		return err
 	}
 	return nil
@@ -452,8 +450,7 @@ func (s *Store) removeLocalFolder(folder string) error {
 	if s.activeSource == localSourceID && s.activeGroup == folder {
 		return s.activateSource(localSourceID, s.localFolders[0])
 	}
-	s.savePrefs()
-	return nil
+	return s.savePrefs()
 }
 
 // removeImportedCredentials deletes an app-owned credentials copy once no

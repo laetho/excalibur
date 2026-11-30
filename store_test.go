@@ -161,7 +161,9 @@ func TestOpenBoardInGroupSelectsWithoutClearingFirst(t *testing.T) {
 	if err := store.activateSource(localSourceID, store.localFolders[0]); err != nil {
 		t.Fatal(err)
 	}
-	store.setSelection("First.excalidraw")
+	if err := store.setSelection("First.excalidraw"); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := store.openBoardInGroup(localSourceID, second, "Second.excalidraw"); err != nil {
 		t.Fatal(err)
@@ -262,7 +264,9 @@ func TestGroupStateRememberedPerFolderAndDroppedAtDefaults(t *testing.T) {
 	}
 
 	query := "planning"
-	store.applyGroupState(GroupStatePatch{Source: localSourceID, Group: folder, Query: &query})
+	if err := store.applyGroupState(GroupStatePatch{Source: localSourceID, Group: folder, Query: &query}); err != nil {
+		t.Fatal(err)
+	}
 	if len(store.prefs.Tree) != 1 {
 		t.Fatalf("group state not stored: %+v", store.prefs.Tree)
 	}
@@ -276,14 +280,18 @@ func TestGroupStateRememberedPerFolderAndDroppedAtDefaults(t *testing.T) {
 
 	// Back to the default: the entry goes, so untouched groups cannot pile up.
 	empty := ""
-	store.applyGroupState(GroupStatePatch{Source: localSourceID, Group: folder, Query: &empty})
+	if err := store.applyGroupState(GroupStatePatch{Source: localSourceID, Group: folder, Query: &empty}); err != nil {
+		t.Fatal(err)
+	}
 	if len(store.prefs.Tree) != 0 {
 		t.Fatalf("default group state kept: %+v", store.prefs.Tree)
 	}
 
 	// A fold alone is worth remembering.
 	folded := true
-	store.applyGroupState(GroupStatePatch{Source: localSourceID, Group: folder, Folded: &folded})
+	if err := store.applyGroupState(GroupStatePatch{Source: localSourceID, Group: folder, Folded: &folded}); err != nil {
+		t.Fatal(err)
+	}
 	if len(store.prefs.Tree) != 1 || !store.groupState(localSourceID, folder).Folded {
 		t.Fatalf("fold not stored: %+v", store.prefs.Tree)
 	}
@@ -323,7 +331,9 @@ func TestExpandedGroupsShowTheirBoardsBesideTheActiveFolder(t *testing.T) {
 	} else if !strings.Contains(string(data), `"expanded":[]`) {
 		t.Fatalf("single mode snapshot has no empty expanded array: %s", data)
 	}
-	if store.toggleGroupExpanded(localSourceID, background) {
+	if expanded, err := store.toggleGroupExpanded(localSourceID, background); err != nil {
+		t.Fatal(err)
+	} else if expanded {
 		t.Fatal("toggleGroupExpanded expanded a group in single mode")
 	}
 
@@ -332,7 +342,9 @@ func TestExpandedGroupsShowTheirBoardsBesideTheActiveFolder(t *testing.T) {
 	if err := store.setGroupOpenMode(groupOpenMulti); err != nil {
 		t.Fatal(err)
 	}
-	if !store.toggleGroupExpanded(localSourceID, background) {
+	if expanded, err := store.toggleGroupExpanded(localSourceID, background); err != nil {
+		t.Fatal(err)
+	} else if !expanded {
 		t.Fatal("toggleGroupExpanded reported no expansion")
 	}
 	snapshot := store.snapshot()
@@ -348,7 +360,9 @@ func TestExpandedGroupsShowTheirBoardsBesideTheActiveFolder(t *testing.T) {
 
 	// Expanding the folder that is already open only marks it: its boards are in
 	// the active list, not a second one.
-	if !store.toggleGroupExpanded(localSourceID, active) {
+	if expanded, err := store.toggleGroupExpanded(localSourceID, active); err != nil {
+		t.Fatal(err)
+	} else if !expanded {
 		t.Fatal("toggleGroupExpanded reported no expansion for the active folder")
 	}
 	snapshot = store.snapshot()
@@ -357,13 +371,17 @@ func TestExpandedGroupsShowTheirBoardsBesideTheActiveFolder(t *testing.T) {
 	}
 
 	// Each listing is cached for the sidebar's refresh; collapsing drops it.
-	store.toggleGroupExpanded(localSourceID, background)
+	if _, err := store.toggleGroupExpanded(localSourceID, background); err != nil {
+		t.Fatal(err)
+	}
 	if len(store.expandedCache) != 0 {
 		t.Fatalf("expansion cache after collapse = %#v", store.expandedCache)
 	}
 
 	// A removed folder can't stay expanded.
-	store.toggleGroupExpanded(localSourceID, background)
+	if _, err := store.toggleGroupExpanded(localSourceID, background); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.removeLocalFolder(background); err != nil {
 		t.Fatal(err)
 	}

@@ -371,7 +371,9 @@ func (a *App) SetAISettings(update AISettingsUpdate) error {
 	} else if update.APIKey != "" {
 		config.APIKey = update.APIKey
 	}
-	a.store.savePrefs()
+	if err := a.store.savePrefs(); err != nil {
+		return err
+	}
 	a.emitSnapshotLocked()
 	return nil
 }

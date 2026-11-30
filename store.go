@@ -79,7 +79,12 @@ func newStore(prefsPath, defaultFolder string) (*Store, error) {
 		details:   map[string]BoardDetails{}, detailStamp: map[string]string{}, known: map[string][]byte{}, knownStamp: map[string]string{}, natsClients: map[string]*natsClient{}, dialNATS: connectNATS, expandedCache: map[string]expandedBoardsEntry{},
 	}
 	if data, err := os.ReadFile(prefsPath); err == nil {
-		_ = json.Unmarshal(data, &s.prefs)
+		var loaded Preferences
+		if err := json.Unmarshal(data, &loaded); err != nil {
+			s.alerts = append(s.alerts, Notice{ID: "startup-prefs", Title: "Settings could not be read", Message: "The settings file was unreadable, so defaults are in use. " + err.Error()})
+		} else {
+			s.prefs = loaded
+		}
 	}
 	if s.prefs.Viewports == nil {
 		s.prefs.Viewports = map[string]Viewport{}
@@ -387,11 +392,28 @@ func (s *Store) readBoard(board Board) ([]byte, error) {
 	return data, err
 }
 
+// readBoardFor reads a board from an explicit source and group. Unlike
+// readBoard it does not consult the active source, so it is safe to call
+// without holding App.mu: the caller captures the source and group under the
+// lock and supplies them here.
+func (s *Store) readBoardFor(sourceID, groupID string, board Board) ([]byte, error) {
+	data, _, err := s.readBoardStateFor(sourceID, groupID, board)
+	return data, err
+}
+
 // readBoardState returns the materialized scene and the immutable collaboration
 // snapshot sequence it came from. The sequence lets the renderer join replay
 // after this exact baseline instead of downloading the same snapshot again.
 func (s *Store) readBoardState(board Board) ([]byte, uint64, error) {
-	if s.isLocal() {
+	return s.readBoardStateFor(s.activeSource, s.activeGroup, board)
+}
+
+// readBoardStateFor is readBoardState with an explicit source and group, so it
+// can run without holding App.mu. The caller must supply the source and group
+// captured under the lock; clientFor takes its own lock, and the client calls
+// do not touch store state.
+func (s *Store) readBoardStateFor(sourceID, groupID string, board Board) ([]byte, uint64, error) {
+	if sourceID == localSourceID {
 		path := board.Path
 		if board.Target != "" {
 			path = board.Target
@@ -399,26 +421,38 @@ func (s *Store) readBoardState(board Board) ([]byte, uint64, error) {
 		data, err := os.ReadFile(path)
 		return data, 0, err
 	}
-	client, err := s.clientFor(s.activeSource)
+	client, err := s.clientFor(sourceID)
 	if err != nil {
 		return nil, 0, err
 	}
 	if board.DocumentID != "" {
-		if snapshot, sequence, snapshotErr := client.latestCollabSnapshot(s.activeGroup, board.DocumentID); snapshotErr != nil {
+		if snapshot, sequence, snapshotErr := client.latestCollabSnapshot(groupID, board.DocumentID); snapshotErr != nil {
 			return nil, 0, snapshotErr
 		} else if snapshot != nil {
 			return snapshot, sequence, nil
 		}
 	}
-	data, err := client.readObject(s.activeGroup, board.ID)
+	data, err := client.readObject(groupID, board.ID)
 	return data, 0, err
 }
 
 func (s *Store) writeBoard(id string, data []byte, createOnly bool) error {
-	if s.isLocal() {
-		path := filepath.Join(s.activeGroup, id)
-		if board := s.board(id); board != nil && board.Target != "" {
-			path = board.Target
+	target := ""
+	if board := s.board(id); board != nil {
+		target = board.Target
+	}
+	return s.writeBoardFor(s.activeSource, s.activeGroup, id, data, createOnly, target)
+}
+
+// writeBoardFor is writeBoard with an explicit source, group and link target,
+// so it can run without holding App.mu. The caller captures those under the
+// lock; clientFor takes its own lock and the client call does not touch store
+// state.
+func (s *Store) writeBoardFor(sourceID, groupID, id string, data []byte, createOnly bool, target string) error {
+	if sourceID == localSourceID {
+		path := filepath.Join(groupID, id)
+		if target != "" {
+			path = target
 		}
 		if createOnly {
 			f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
@@ -431,11 +465,11 @@ func (s *Store) writeBoard(id string, data []byte, createOnly bool) error {
 		}
 		return atomicWrite(path, data)
 	}
-	client, err := s.clientFor(s.activeSource)
+	client, err := s.clientFor(sourceID)
 	if err != nil {
 		return err
 	}
-	return client.writeObject(s.activeGroup, id, data)
+	return client.writeObject(groupID, id, data)
 }
 
 func atomicWrite(path string, data []byte) error {
@@ -460,16 +494,21 @@ func atomicWrite(path string, data []byte) error {
 	return os.Rename(tmpName, path)
 }
 
-func (s *Store) savePrefs() {
-	_ = os.MkdirAll(filepath.Dir(s.prefsPath), 0o755)
-	data, _ := json.MarshalIndent(s.prefs, "", "  ")
-	_ = atomicWrite(s.prefsPath, data)
+func (s *Store) savePrefs() error {
+	if err := os.MkdirAll(filepath.Dir(s.prefsPath), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s.prefs, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWrite(s.prefsPath, data)
 }
 
-func (s *Store) setSelection(id string) {
+func (s *Store) setSelection(id string) error {
 	s.selection = id
 	s.prefs.LastBoard = id
-	s.savePrefs()
+	return s.savePrefs()
 }
 
 func (s *Store) nameProblem(raw, excluding string) string {
@@ -528,8 +567,7 @@ func (s *Store) createBoard(raw string) error {
 	if err := s.scan(); err != nil {
 		return err
 	}
-	s.setSelection(id)
-	return nil
+	return s.setSelection(id)
 }
 
 func (s *Store) saveBoard(name, scene string) error {
@@ -606,12 +644,16 @@ func (s *Store) renameBoard(id, raw string) error {
 		return err
 	}
 	if wasSelected {
-		s.setSelection(newID)
+		if err := s.setSelection(newID); err != nil {
+			return err
+		}
 	}
 	if v, ok := s.prefs.Viewports[s.viewportKey(id)]; ok {
 		delete(s.prefs.Viewports, s.viewportKey(id))
 		s.prefs.Viewports[s.viewportKey(newID)] = v
-		s.savePrefs()
+		if err := s.savePrefs(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -649,8 +691,7 @@ func (s *Store) duplicateBoard(id string) error {
 	if err = s.scan(); err != nil {
 		return err
 	}
-	s.setSelection(newID)
-	return nil
+	return s.setSelection(newID)
 }
 
 func (s *Store) trashBoard(id string) error {
@@ -686,7 +727,9 @@ func (s *Store) trashBoard(id string) error {
 	delete(s.details, id)
 	delete(s.prefs.Viewports, s.viewportKey(id))
 	if s.selection == id {
-		s.setSelection("")
+		if err := s.setSelection(""); err != nil {
+			return err
+		}
 	}
 	return s.scan()
 }
@@ -721,30 +764,37 @@ func (s *Store) viewportKey(id string) string {
 	return s.activeSource + ":" + s.activeGroup + "/" + id
 }
 
-func (s *Store) saveViewport(name string, view Viewport) {
+func (s *Store) saveViewport(name string, view Viewport) error {
 	if math.IsNaN(view.ScrollX) || math.IsNaN(view.ScrollY) || math.IsNaN(view.Zoom) || math.IsInf(view.ScrollX, 0) || math.IsInf(view.ScrollY, 0) || math.IsInf(view.Zoom, 0) || view.Zoom <= 0 {
-		return
+		return nil
 	}
 	id := name + fileExtension
 	if s.board(id) == nil {
-		return
+		return nil
 	}
 	s.prefs.Viewports[s.viewportKey(id)] = view
-	s.savePrefs()
+	return s.savePrefs()
 }
 
 // library returns the active library: a file in the boards folder for local
 // boards, or the one library shared by every bucket on the active NATS server.
 func (s *Store) library() (*string, error) {
+	return s.libraryFor(s.activeSource, s.activeGroup)
+}
+
+// libraryFor is library with an explicit source and group, so it can run
+// without holding App.mu. The caller supplies the source and group captured
+// under the lock.
+func (s *Store) libraryFor(sourceID, groupID string) (*string, error) {
 	var data []byte
 	var err error
-	if s.isLocal() {
-		data, err = os.ReadFile(filepath.Join(s.activeGroup, libraryName))
+	if sourceID == localSourceID {
+		data, err = os.ReadFile(filepath.Join(groupID, libraryName))
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 	} else {
-		client, e := s.clientFor(s.activeSource)
+		client, e := s.clientFor(sourceID)
 		if e != nil {
 			return nil, e
 		}
@@ -752,7 +802,7 @@ func (s *Store) library() (*string, error) {
 		if err == nil && data == nil {
 			// Libraries used to be stored per bucket. Adopt the first one found as the
 			// server-wide library so existing shapes aren't lost.
-			if legacy, legacyErr := client.readObject(s.activeGroup, libraryName); legacyErr == nil && legacy != nil {
+			if legacy, legacyErr := client.readObject(groupID, libraryName); legacyErr == nil && legacy != nil {
 				if client.writeSharedLibrary(legacy) == nil {
 					data = legacy
 				}
@@ -879,21 +929,25 @@ func (s *Store) expandedBoards() []ExpandedGroupInfo {
 // toggleGroupExpanded expands or collapses a folder or bucket and reports the
 // new state. In single mode it is a no-op that returns false: opening a folder
 // there means activating it, not keeping it open beside another.
-func (s *Store) toggleGroupExpanded(sourceID, group string) bool {
+func (s *Store) toggleGroupExpanded(sourceID, group string) (bool, error) {
 	if s.groupOpenMode() == groupOpenSingle {
-		return false
+		return false, nil
 	}
 	for i, pin := range s.prefs.Expanded {
 		if pin.Source == sourceID && pin.Group == group {
 			s.prefs.Expanded = slices.Delete(s.prefs.Expanded, i, i+1)
 			delete(s.expandedCache, sourceID+"\x00"+group)
-			s.savePrefs()
-			return false
+			if err := s.savePrefs(); err != nil {
+				return false, err
+			}
+			return false, nil
 		}
 	}
 	s.prefs.Expanded = append(s.prefs.Expanded, ExpandedGroup{Source: sourceID, Group: group})
-	s.savePrefs()
-	return true
+	if err := s.savePrefs(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // collapseGroup forgets an expanded group, e.g. when its folder or bucket is gone.
@@ -920,7 +974,7 @@ func (s *Store) groupState(sourceID, group string) GroupState {
 
 // applyGroupState stores a change to a folder or bucket's tree state, and drops
 // the entry once it is back to the default so old groups do not build up.
-func (s *Store) applyGroupState(patch GroupStatePatch) {
+func (s *Store) applyGroupState(patch GroupStatePatch) error {
 	state := s.groupState(patch.Source, patch.Group)
 	if patch.Query != nil {
 		state.Query = *patch.Query
@@ -940,7 +994,7 @@ func (s *Store) applyGroupState(patch GroupStatePatch) {
 		tree = append(tree, state)
 	}
 	s.prefs.Tree = tree
-	s.savePrefs()
+	return s.savePrefs()
 }
 
 // groupOpenMode returns the normalized folder-open mode.
@@ -955,8 +1009,7 @@ func (s *Store) setGroupOpenMode(mode string) error {
 		return errors.New("invalid group open mode")
 	}
 	s.prefs.GroupOpenMode = mode
-	s.savePrefs()
-	return nil
+	return s.savePrefs()
 }
 
 // forgetGroup drops the tree state of a folder or bucket that is gone.

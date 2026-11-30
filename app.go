@@ -248,16 +248,43 @@ func (a *App) CanvasReady() error {
 
 func (a *App) CanvasChange(name, jsonText string) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if err := a.store.saveBoard(name, jsonText); err != nil {
-		return err
+	if a.store == nil {
+		a.mu.Unlock()
+		return errors.New("store is not ready")
 	}
 	id := name + fileExtension
+	if a.store.board(id) == nil {
+		a.mu.Unlock()
+		return nil
+	}
+	data := []byte(jsonText)
+	if string(a.store.known[id]) == jsonText {
+		a.mu.Unlock()
+		return nil
+	}
+	sourceID, groupID := a.store.activeSource, a.store.activeGroup
+	target := ""
+	if board := a.store.board(id); board != nil {
+		target = board.Target
+	}
+	a.mu.Unlock()
+
+	// Write outside the lock: a collaborative publish (or a disk write) must not
+	// stall every other App method while the renderer saves a change.
+	if err := a.store.writeBoardFor(sourceID, groupID, id, data, false, target); err != nil {
+		return err
+	}
+
+	a.mu.Lock()
+	a.store.known[id] = append([]byte(nil), data...)
 	modified := time.Now().Unix()
 	if board := a.store.board(id); board != nil {
+		board.Modified = time.Now()
+		board.Size = uint64(len(data))
 		modified = board.Modified.Unix()
 	}
 	a.emit("board-modified", map[string]any{"id": id, "modified": modified})
+	a.mu.Unlock()
 	go a.refreshDetails()
 	return nil
 }
@@ -265,7 +292,9 @@ func (a *App) CanvasChange(name, jsonText string) error {
 func (a *App) CanvasView(name string, scrollX, scrollY, zoom float64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.store.saveViewport(name, Viewport{ScrollX: scrollX, ScrollY: scrollY, Zoom: zoom})
+	if err := a.store.saveViewport(name, Viewport{ScrollX: scrollX, ScrollY: scrollY, Zoom: zoom}); err != nil {
+		log.Printf("save viewport: %v", err)
+	}
 }
 func (a *App) CanvasLibrary(jsonText string) error {
 	a.mu.Lock()
@@ -358,25 +387,37 @@ func (a *App) savePending() error {
 func (a *App) openSelectedLocked() error {
 	started := time.Now()
 	warm := false
+	selection := a.store.selection
 	defer func() {
-		log.Printf("canvas open: board=%q warm=%v took=%s", a.store.selection, warm, time.Since(started))
+		log.Printf("canvas open: board=%q warm=%v took=%s", selection, warm, time.Since(started))
 	}()
-	board := a.store.board(a.store.selection)
-	if board == nil {
+	boardPtr := a.store.board(selection)
+	if boardPtr == nil {
 		return nil
 	}
+	board := *boardPtr
 	var view *Viewport
 	if saved, ok := a.store.prefs.Viewports[a.store.viewportKey(board.ID)]; ok {
 		copy := saved
 		view = &copy
 	}
+	sourceID, groupID := a.store.activeSource, a.store.activeGroup
+	isLocal := a.store.isLocal()
 	// A warm reopen skips the snapshot fetch: the renderer still holds the scene
 	// and only needs to replay the updates that arrived while the board was
 	// closed. The entry is memory only and expires after warmDocumentTTL.
-	if board.DocumentID != "" && !a.store.isLocal() {
+	if board.DocumentID != "" && !isLocal {
 		if entry, ok := a.warm[board.DocumentID]; ok {
-			if time.Since(entry.at) < warmDocumentTTL && entry.sourceID == a.store.activeSource && entry.bucket == a.store.activeGroup {
+			if time.Since(entry.at) < warmDocumentTTL && entry.sourceID == sourceID && entry.bucket == groupID {
 				warm = true
+				// Release the lock for the library fetch so a slow server does not
+				// stall every other App method while the board reopens.
+				a.mu.Unlock()
+				library, err := a.store.libraryFor(sourceID, groupID)
+				a.mu.Lock()
+				if a.store.selection != selection {
+					return nil
+				}
 				a.emit("canvas:open", map[string]any{
 					"name":             board.Name,
 					"json":             "",
@@ -384,10 +425,9 @@ func (a *App) openSelectedLocked() error {
 					"snapshotSequence": strconv.FormatUint(entry.sequence, 10),
 					"warm":             true,
 					"documentId":       board.DocumentID,
-					"sourceId":         a.store.activeSource,
-					"bucket":           a.store.activeGroup,
+					"sourceId":         sourceID,
+					"bucket":           groupID,
 				})
-				library, err := a.store.library()
 				if err == nil {
 					a.emit("canvas:set-library", map[string]any{"json": library})
 					a.watchSharedLibraryLocked()
@@ -399,9 +439,20 @@ func (a *App) openSelectedLocked() error {
 			delete(a.warm, board.DocumentID)
 		}
 	}
-	data, snapshotSequence, err := a.store.readBoardState(*board)
+	// Cold open: fetch the scene and library without holding the lock.
+	a.mu.Unlock()
+	data, snapshotSequence, err := a.store.readBoardStateFor(sourceID, groupID, board)
+	var library *string
+	var libraryErr error
+	if err == nil {
+		library, libraryErr = a.store.libraryFor(sourceID, groupID)
+	}
+	a.mu.Lock()
 	if err != nil {
 		return err
+	}
+	if a.store.selection != selection {
+		return nil
 	}
 	a.store.known[board.ID] = append([]byte(nil), data...)
 	a.emit("canvas:open", map[string]any{
@@ -413,12 +464,11 @@ func (a *App) openSelectedLocked() error {
 		// document the board it holds belongs to before it joins a route.
 		"documentId": board.DocumentID,
 	})
-	library, err := a.store.library()
-	if err == nil {
+	if libraryErr == nil {
 		a.emit("canvas:set-library", map[string]any{"json": library})
 		a.watchSharedLibraryLocked()
 	}
-	return err
+	return libraryErr
 }
 
 // watchSharedLibraryLocked pushes library changes made by other clients to the
@@ -472,7 +522,9 @@ func (a *App) SelectBoard(id string) error {
 	if a.store.board(id) == nil {
 		return errors.New("board not found")
 	}
-	a.store.setSelection(id)
+	if err := a.store.setSelection(id); err != nil {
+		return err
+	}
 	a.emitSnapshotLocked()
 	return a.openSelectedLocked()
 }
@@ -749,7 +801,9 @@ func (a *App) SetSort(order string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.store.prefs.SortOrder = order
-	a.store.savePrefs()
+	if err := a.store.savePrefs(); err != nil {
+		return err
+	}
 	a.emitSnapshotLocked()
 	return nil
 }
@@ -764,7 +818,9 @@ func (a *App) ToggleGroupExpanded(sourceID, groupID string) error {
 	a.savePending()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.store.toggleGroupExpanded(sourceID, groupID)
+	if _, err := a.store.toggleGroupExpanded(sourceID, groupID); err != nil {
+		return err
+	}
 	a.emitSnapshotLocked()
 	return nil
 }
@@ -789,14 +845,15 @@ func (a *App) SetGroupState(patch GroupStatePatch) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.store.applyGroupState(patch)
-	return nil
+	return a.store.applyGroupState(patch)
 }
 
 func (a *App) SetShowThumbnails(show bool) {
 	a.mu.Lock()
 	a.store.prefs.ShowThumbnails = &show
-	a.store.savePrefs()
+	if err := a.store.savePrefs(); err != nil {
+		log.Printf("save show thumbnails: %v", err)
+	}
 	a.emitSnapshotLocked()
 	a.mu.Unlock()
 	if show {
@@ -810,7 +867,9 @@ func (a *App) SetCanvasAppearance(appearance string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.store.prefs.CanvasAppearance = appearance
-	a.store.savePrefs()
+	if err := a.store.savePrefs(); err != nil {
+		return err
+	}
 	a.emitSnapshotLocked()
 	return nil
 }
@@ -840,7 +899,9 @@ func (a *App) SetCollaborationNickname(nickname string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.store.prefs.CollabNickname = nickname
-	a.store.savePrefs()
+	if err := a.store.savePrefs(); err != nil {
+		return err
+	}
 	a.emitSnapshotLocked()
 	return nil
 }
@@ -882,7 +943,9 @@ func (a *App) SetCollaborationAppearance(color, avatar string, avatarOnly bool) 
 	a.store.prefs.CollabColor = color
 	a.store.prefs.CollabAvatar = avatar
 	a.store.prefs.CollabAvatarOnly = avatarOnly
-	a.store.savePrefs()
+	if err := a.store.savePrefs(); err != nil {
+		return err
+	}
 	a.emitSnapshotLocked()
 	return nil
 }
@@ -904,7 +967,10 @@ func (a *App) SetApplicationZoom(zoom float64) error {
 		return errors.New("store is not ready")
 	}
 	a.store.prefs.ApplicationZoom = zoom
-	a.store.savePrefs()
+	if err := a.store.savePrefs(); err != nil {
+		a.mu.Unlock()
+		return err
+	}
 	a.emitSnapshotLocked()
 	a.mu.Unlock()
 	if a.window != nil {
@@ -1979,27 +2045,27 @@ func (a *App) refreshDetails() {
 	}
 	boards := append([]Board(nil), a.store.boards...)
 	show := *a.store.prefs.ShowThumbnails
+	sourceID, groupID := a.store.activeSource, a.store.activeGroup
 	a.mu.Unlock()
 	for _, board := range boards {
 		a.mu.Lock()
 		current := a.store.board(board.ID)
-		var data []byte
-		var err error
 		var stamp string
-		skip := false
+		skip := true
 		if current != nil {
 			stamp = fmt.Sprintf("%d:%d", board.Modified.UnixNano(), board.Size)
 			// Re-reading every board costs an object-store fetch (and one ordered
 			// consumer) per board. A background board only needs that when its
 			// object changed; the open board is always refreshed because
 			// collaboration snapshots do not touch the board object itself.
-			skip = !a.store.detailsStale(board, stamp)
-			if !skip {
-				data, err = a.store.readBoard(*current)
-			}
+			skip = a.store.detailsStale(board, stamp)
 		}
 		a.mu.Unlock()
-		if skip || err != nil || data == nil {
+		if skip || current == nil {
+			continue
+		}
+		data, err := a.store.readBoardFor(sourceID, groupID, *current)
+		if err != nil || data == nil {
 			continue
 		}
 		texts := searchableTexts(data)
