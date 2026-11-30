@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -238,6 +239,9 @@ func TestFileManagerTransferSkip(t *testing.T) {
 // TestFileManagerTransferOverwrite verifies the overwrite policy replaces the
 // existing target (trashing the old file first) and removes the source.
 func TestFileManagerTransferOverwrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("overwrite trashes the old file first, which is not supported on Windows")
+	}
 	app := testFileManagerApp(t)
 	root := app.store.localFolders[0]
 	src := filepath.Join(root, "src")
@@ -527,6 +531,9 @@ func TestFileManagerNewFolder(t *testing.T) {
 // TestFileManagerTrash verifies TrashFilePath removes the file from its folder.
 // HOME is redirected so the OS Trash lands in a temp directory.
 func TestFileManagerTrash(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("trash is not supported on Windows")
+	}
 	app := testFileManagerApp(t)
 	root := app.store.localFolders[0]
 	t.Setenv("HOME", t.TempDir())

@@ -732,15 +732,21 @@ func TestNormalizeFolderPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The test cases below use an absolute path that is valid on every platform;
+	// a Unix-style /tmp/... path is not absolute on Windows.
+	base := "/tmp/boards"
+	if runtime.GOOS == "windows" {
+		base = `C:\boards`
+	}
 	ok := []struct{ in, want string }{
-		{"/tmp/boards", "/tmp/boards"},
-		{"  /tmp/boards  ", "/tmp/boards"},
-		{`"/tmp/boards"`, "/tmp/boards"},
-		{"/tmp/boards/../boards", "/tmp/boards"},
+		{base, base},
+		{"  " + base + "  ", base},
+		{`"` + base + `"`, base},
+		{filepath.Join(base, "..", "boards"), base},
 		{"~", home},
 		{"~/boards", filepath.Join(home, "boards")},
-		{"file:///tmp/boards", "/tmp/boards"},
-		{"file:///tmp/My%20Boards", "/tmp/My Boards"},
+		{"file://" + base, base},
+		{"file://" + base + "/My%20Boards", filepath.Join(base, "My Boards")},
 	}
 	for _, c := range ok {
 		got, err := normalizeFolderPath(c.in)
