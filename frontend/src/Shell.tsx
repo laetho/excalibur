@@ -202,6 +202,21 @@ export default function Shell() {
     setSidebarCollapsed(collapsed)
     localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(collapsed))
   }
+  /** The sidebar state before Present started, so it can be restored on exit. */
+  const sidebarCollapsedBeforePresentRef = useRef<boolean | null>(null)
+  const handlePresentingChange = useCallback(
+    (presenting: boolean) => {
+      if (presenting) {
+        sidebarCollapsedBeforePresentRef.current = sidebarCollapsed
+        if (!sidebarCollapsed) setCollapsed(true)
+      } else {
+        const wasCollapsed = sidebarCollapsedBeforePresentRef.current
+        sidebarCollapsedBeforePresentRef.current = null
+        if (wasCollapsed !== null) setCollapsed(wasCollapsed)
+      }
+    },
+    [sidebarCollapsed, setCollapsed],
+  )
   const [addServerOpen, setAddServerOpen] = useState(false)
   /** True while the sources refresh button is re-listing NATS buckets. */
   const [refreshingSources, setRefreshingSources] = useState(false)
@@ -738,6 +753,7 @@ export default function Shell() {
               collaborationAvatar={snapshot.collaborationAvatar}
               collaborationAvatarOnly={snapshot.collaborationAvatarOnly}
               onSyncStatusHidden={setSidebarSyncStatus}
+              onPresentingChange={handlePresentingChange}
               boardId={snapshot.selection}
               collab={collab}
             />

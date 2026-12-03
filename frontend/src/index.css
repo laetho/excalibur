@@ -3218,3 +3218,413 @@ body {
     border-top: 1px solid var(--divider);
   }
 }
+
+/* MARK: - Slides
+ *
+ * Camera anchors ("slides") stored on a board under an app-owned `excalibur`
+ * node. A toggle button sits below Merlin's; the editor is a right-docked panel
+ * built from the same tokens as the Merlin/sidebar panels; the presenter covers
+ * the whole canvas. */
+
+.slides-toggle {
+  --lg-button-size: 2.25rem;
+  --lg-icon-size: 1rem;
+  position: absolute;
+  right: 16px;
+  top: 108px;
+  z-index: 70;
+  box-sizing: border-box;
+  height: var(--lg-button-size);
+  padding: 0.625rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 8px;
+  color: var(--accent-text);
+  background: var(--accent);
+  border: none;
+  box-shadow: 0 0 0 1px var(--merlin-trigger-outline);
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 0;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: right 0.1s ease-in-out, background 120ms ease;
+  cursor: pointer;
+}
+
+.slides-toggle svg {
+  width: var(--lg-icon-size);
+  height: var(--lg-icon-size);
+}
+
+.slides-toggle:hover,
+.slides-toggle.open {
+  background: var(--accent-strong);
+}
+
+@media screen and (min-device-width: 1921px) {
+  .slides-toggle {
+    --lg-button-size: 2.5rem;
+    --lg-icon-size: 1.25rem;
+    top: 112px;
+  }
+}
+
+body:has(.default-sidebar) .slides-toggle {
+  right: min(318px, calc(100% - 116px));
+}
+
+/* Right-docked editor panel. */
+.slides-panel {
+  --slides-width: clamp(300px, 30vw, 400px);
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--slides-width);
+  transform: translateX(100%);
+  background: var(--sidebar-bg);
+  border-left: 1px solid var(--sidebar-border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: transform 0.1s ease-in-out;
+  z-index: 90;
+}
+
+.slides-panel.open {
+  transform: translateX(0);
+}
+
+@media (max-width: 800px) {
+  .slides-panel {
+    --slides-width: clamp(260px, 42vw, 320px);
+  }
+}
+
+.slides-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 16px 14px 20px;
+}
+
+.slides-header::after {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 0;
+  height: 1px;
+  background: var(--divider);
+}
+
+.slides-badge {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--accent-text);
+  background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+}
+
+.slides-badge svg {
+  width: 18px;
+  height: 18px;
+}
+
+.slides-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.slides-title h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.slides-title p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slides-close {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.slides-close:hover {
+  background: var(--hover);
+  color: var(--text-primary);
+}
+
+.slides-actions {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.slides-action {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.slides-action svg {
+  width: 14px;
+  height: 14px;
+}
+
+.slides-action.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.slides-action.primary:hover {
+  background: var(--accent-strong);
+}
+
+.slides-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.slides-list {
+  flex: 1;
+  margin: 0;
+  padding: 8px 12px 16px;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.slides-row {
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--bg-grid) / var(--sidebar-bg);
+  border: 1px solid var(--sidebar-border);
+}
+
+.slides-row + .slides-row {
+  margin-top: 8px;
+}
+
+.slides-row-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.slides-index {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--accent);
+  border-radius: 6px;
+}
+
+.slides-name {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.slides-name::placeholder {
+  color: var(--text-secondary);
+}
+
+.slides-row-buttons {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.slides-row-buttons button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.slides-row-buttons button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text-primary);
+}
+
+.slides-row-buttons button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.slides-row-buttons svg {
+  width: 14px;
+  height: 14px;
+}
+
+.slides-coords {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.slides-coords label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  height: 28px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 6px;
+}
+
+.slides-coords label > span {
+  font-size: 11px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.slides-coords input {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.slides-empty {
+  margin: 24px 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+/* Full-canvas presenter: transparent so the drawing shows through; only the
+   controls and the slide counter are drawn on top. */
+/* The presenter frame must never swallow clicks aimed at the canvas below.
+   Only the counter and the buttons are interactive. */
+.slides-presenter {
+  position: absolute;
+  inset: 0;
+  z-index: 200;
+  pointer-events: none; /* clicks pass through to Excalidraw */
+  cursor: none;
+}
+
+.slides-presenter-bar {
+  pointer-events: none; /* display-only */
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sidebar-bg) 85%, transparent);
+  border: 1px solid var(--sidebar-border);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+.slides-presenter-controls {
+  pointer-events: auto; /* buttons are clickable */
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.slides-nav,
+.slides-exit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  min-width: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--sidebar-bg) 82%, transparent);
+  color: var(--text-primary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+
+.slides-nav svg,
+.slides-exit svg {
+  width: 18px;
+  height: 18px;
+}
+
+.slides-nav:hover:not(:disabled),
+.slides-exit:hover {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.slides-nav:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+

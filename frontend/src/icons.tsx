@@ -240,6 +240,36 @@ export function EyeIcon(props: IconProps) {
   )
 }
 
+/** Two overlapping frames: the Slides panel toggle. */
+export function SlidesIcon(props: IconProps) {
+  return (
+    <Icon data-icon="slides" {...props}>
+      <rect x="3" y="6" width="14" height="12" rx="2" />
+      <path d="M7 4h11a2 2 0 0 1 2 2v11" />
+      <circle cx="9" cy="11" r="1.6" />
+      <path d="M5 18l5-4 3 2" />
+    </Icon>
+  )
+}
+
+/** A play triangle: enter the presenter. */
+export function PlayIcon(props: IconProps) {
+  return (
+    <Icon data-icon="play" {...props}>
+      <path d="M7 5v14l11-7z" />
+    </Icon>
+  )
+}
+
+/** A stop square: leave the presenter. */
+export function StopIcon(props: IconProps) {
+  return (
+    <Icon data-icon="stop" {...props}>
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+    </Icon>
+  )
+}
+
 /**
  * The Excalibur mark (excalibur.svg) redrawn for small sizes: heavier strokes, and the finest details (grip
  * wrap, inner frame, crossguard gem) left out so it stays legible at 20–24px. Line art in `currentColor`

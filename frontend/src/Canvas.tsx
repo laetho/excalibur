@@ -57,6 +57,8 @@ import { FILE_CHOSEN_EVENT } from './shims/browser-fs-access'
 import { avatarImageUrl, isAvatarEmoji, peerColor } from './collabIdentity'
 import { RemoteCursors, type RemoteCursorData } from './RemoteCursors'
 import { cacheScene, dropScene, takeScene } from './sceneCache'
+import Slides from './Slides'
+import { injectSlides, readSlides, sameSlides, type SlideAnchor } from './slides'
 import { useToolbarRoom } from './toolbarRoom'
 
 const SAVE_DEBOUNCE_MS = 300
@@ -120,6 +122,8 @@ type CollabMessage =
       elements: readonly ExcalidrawElement[]
       appState?: Partial<AppState>
       appStateVersion?: AppStateVersion
+      /** App-owned slide anchors, carried so they sync like any other scene data. */
+      excalibur?: { slides?: SlideAnchor[] }
       fileVersions?: Record<string, number>
       /** Immutable ObjectStore blob key for each advertised file version. */
       fileRefs?: Record<string, string>
@@ -174,7 +178,7 @@ export type PersistenceStatus = 'idle' | 'unwritten' | 'writing' | 'queued' | 'r
 /** A sync status worth showing (anything but idle). */
 export type SyncStatus = Exclude<PersistenceStatus, 'idle'>
 type AppStateVersion = { counter: number; peerId: string }
-type CollabSnapshotData = ImportedDataState & { collaboration?: { appStateVersion?: AppStateVersion } }
+type CollabSnapshotData = ImportedDataState & { collaboration?: { appStateVersion?: AppStateVersion }; excalibur?: { slides?: SlideAnchor[] } }
 
 export const PERSISTENCE_LABELS: Record<SyncStatus, string> = {
   unwritten: 'Unwritten changes',
@@ -275,17 +279,19 @@ function collabFileRef(id: string, version: number, dataURL: string): string {
   return `file:${id}:${version}:${contentFingerprint(dataURL)}`
 }
 
-function serialize(scene: PendingScene) {
-  return { name: scene.name, json: serializeAsJSON(scene.elements, scene.appState, scene.files, 'local') }
+function serialize(scene: PendingScene, slides: SlideAnchor[]) {
+  return { name: scene.name, json: injectSlides(serializeAsJSON(scene.elements, scene.appState, scene.files, 'local'), slides) }
 }
 
 /** Excalidraw exports intentionally remove deleted elements. Collaboration
  * checkpoints must retain those tombstones until every stale peer has observed
  * them, otherwise compaction can allow deleted shapes to be resurrected. */
-function serializeCollabSnapshot(scene: PendingScene, appStateVersion: AppStateVersion) {
+function serializeCollabSnapshot(scene: PendingScene, appStateVersion: AppStateVersion, slides: SlideAnchor[]) {
   const data = JSON.parse(serializeAsJSON(scene.elements, scene.appState, scene.files, 'local')) as Record<string, unknown>
   data.elements = scene.elements
   data.collaboration = { appStateVersion }
+  if (slides.length > 0) data.excalibur = { ...(data.excalibur as Record<string, unknown> | undefined), slides }
+  else if ('excalibur' in data) delete data.excalibur
   return JSON.stringify(data)
 }
 
@@ -402,6 +408,7 @@ export default function Canvas({
   collaborationAvatar = '',
   collaborationAvatarOnly = false,
   onSyncStatusHidden,
+  onPresentingChange,
 }: {
   canvasAppearance: CanvasAppearance
   showEmptyPlaceholder?: boolean
@@ -422,6 +429,8 @@ export default function Canvas({
    * button), so the host can show it elsewhere; null when there is none or the canvas shows it.
    */
   onSyncStatusHidden?: (status: SyncStatus | null) => void
+  /** Called as the Slides presenter is entered/exited, so the host can adjust the chrome (e.g. collapse the sidebar). */
+  onPresentingChange?: (presenting: boolean) => void
 }) {
   const [board, setBoard] = useState<OpenBoard | null>(null)
   const [collabRestart, setCollabRestart] = useState(0)
@@ -431,6 +440,11 @@ export default function Canvas({
   const [persistenceStatus, setPersistenceStatus] = useState<PersistenceStatus>('idle')
   /** Whether the canvas has room for the sync badge beside its menu button. */
   const [badgeFits, setBadgeFits] = useState(true)
+  /** App-owned slide anchors for the open board (loaded from, and saved into, the board JSON under `excalibur`). */
+  const [slides, setSlides] = useState<SlideAnchor[]>([])
+  const slidesRef = useRef<SlideAnchor[]>([])
+  /** True while the Slides presenter holds the camera, so view changes aren't reported as the user's own. */
+  const presentingRef = useRef(false)
   const boardRef = useRef<OpenBoard | null>(null)
   boardRef.current = board
   const boardKey = board?.key ?? null
@@ -442,6 +456,7 @@ export default function Canvas({
   const collabDocumentId = collab?.documentId ?? null
 
   const api = useRef<ExcalidrawImperativeAPI | null>(null)
+  const getApi = useCallback(() => api.current, [])
   /**
    * The `OpenBoard.key` that `api.current` belongs to. `teardownCollab` cannot
    * clear `api.current`, and the new Excalidraw only reassigns it when its
@@ -754,6 +769,7 @@ export default function Canvas({
             elements: batches[i],
             appState: i === 0 && advertiseAppState ? { viewBackgroundColor: appState.viewBackgroundColor } : undefined,
             appStateVersion: i === 0 && advertiseAppState ? advertisedAppStateVersion : undefined,
+            excalibur: i === 0 && (slidesRef.current.length > 0 || advertiseAppState) ? { slides: slidesRef.current } : undefined,
             fileVersions: i === 0
               ? Object.fromEntries(Object.entries(files).map(([id, file]) => [id, file.version ?? 0]))
               : undefined,
@@ -978,7 +994,7 @@ export default function Canvas({
       while (!collabSession.current) {
         const scene = pending.current
         if (!scene) return
-        const { name, json } = serialize(scene)
+        const { name, json } = serialize(scene, slidesRef.current)
         await Promise.resolve(canvasChange(name, json))
         // Never clear a newer edit that arrived while this disk write ran.
         if (pending.current === scene) pending.current = null
@@ -1016,6 +1032,46 @@ export default function Canvas({
     }, liveInteraction.current ? COLLAB_ACTIVE_UPDATE_INTERVAL_MS : COLLAB_UPDATE_INTERVAL_MS)
   }, [flush, flushPendingCollab])
   resumeCollabSync.current = scheduleCollabSync
+
+  /**
+   * The board's slide anchors changed (created, edited, reordered, deleted).
+   * Local boards save through the normal debounced JSON path; collaborative
+   * boards bump the appState clock so peers reconcile the slides, mirroring the
+   * background-colour counter in `onChange`.
+   */
+  const markSlidesChanged = useCallback(
+    (next: SlideAnchor[]) => {
+      slidesRef.current = next
+      setSlides(next)
+      const instance = api.current
+      if (!instance) return
+      const session = collabSession.current
+      if (session) {
+        const counter = Math.max(appStateClock.current, appStateVersion.current.counter) + 1
+        appStateClock.current = counter
+        appStateVersion.current = { counter, peerId }
+        hasModernAppStateVersion.current = true
+        pendingCollab.current = {
+          session,
+          elements: instance.getSceneElementsIncludingDeleted(),
+          appState: instance.getAppState(),
+          files: instance.getFiles(),
+        }
+        setPersistenceStatus('unwritten')
+        scheduleCollabSync()
+      } else {
+        pending.current = {
+          name: boardNameRef.current,
+          elements: instance.getSceneElementsIncludingDeleted(),
+          appState: instance.getAppState(),
+          files: instance.getFiles(),
+        }
+        clearTimeout(timer.current)
+        timer.current = setTimeout(flush, SAVE_DEBOUNCE_MS)
+      }
+    },
+    [flush, scheduleCollabSync],
+  )
 
   /**
    * Excalidraw normally clears interaction flags on pointer-up. If a flag gets
@@ -1104,6 +1160,12 @@ export default function Canvas({
     const reconciledAppState = remoteBackground !== undefined
       ? ({ ...currentAppState, viewBackgroundColor: remoteBackground } as AppState)
       : currentAppState
+    // Slide anchors ride the same durable stream; apply them when the payload differs.
+    const remoteSlides = message.excalibur?.slides
+    if (remoteSlides && !sameSlides(slidesRef.current, remoteSlides)) {
+      slidesRef.current = remoteSlides
+      setSlides(remoteSlides)
+    }
     // Set before updateScene: its onChange is synchronous in parts of Excalidraw.
     lastVersion.current = hashElementsVersion(reconciled)
     lastFileSignature.current = fileVersionSignature(files)
@@ -1257,7 +1319,7 @@ export default function Canvas({
     ) return
     const revision = collabRevision.current
     snapshotInFlight.current = target.generation
-    const json = serializeCollabSnapshot(scene, appStateVersion.current)
+    const json = serializeCollabSnapshot(scene, appStateVersion.current, slidesRef.current)
     collabSnapshot(target.sourceId, target.bucket, target.boardId, target.documentId, sequence.toString(), json, target.subscriberId)
       .then(() => {
         if (collabRevision.current === revision) collabDirty.current = false
@@ -1679,7 +1741,7 @@ export default function Canvas({
             collabWarm(session.sourceId, session.bucket, session.documentId, '0').catch(() => undefined)
           } else {
             const serializeStarted = performance.now()
-            const cached = serializeCollabSnapshot(leavingScene, appStateVersion.current)
+            const cached = serializeCollabSnapshot(leavingScene, appStateVersion.current, slidesRef.current)
             cacheScene(session.documentId, cached, collabSequence.current.toString())
             log('info', `Warm cache wrote ${leavingScene.elements.length} elements (${Math.round(cached.length / 1024)} KiB) in ${(performance.now() - serializeStarted).toFixed(0)}ms`)
             collabWarm(session.sourceId, session.bucket, session.documentId, collabSequence.current.toString()).catch((err: unknown) =>
@@ -1697,6 +1759,9 @@ export default function Canvas({
               // Leave a trail: a blank canvas after a switch is almost always a
               // cached scene that lost its elements, and the count says so.
               log('info', `Warm reopen of ${name} from ${cachedElements.length} cached elements at sequence ${cached.sequence}`)
+              const warmSlides = readSlides(data)
+              slidesRef.current = warmSlides
+              setSlides(warmSlides)
               setBoard({ name, data, key: ++key, library: library.current, snapshotSequence: cached.sequence, documentId, warm: true })
               setPersistenceStatus('idle')
               boardNameRef.current = name
@@ -1737,6 +1802,9 @@ export default function Canvas({
             return
           }
           const data = parseBoard(json)
+          const loadedSlides = readSlides(data)
+          slidesRef.current = loadedSlides
+          setSlides(loadedSlides)
           setBoard({ name, data, key: ++key, library: library.current, snapshotSequence: snapshotSequence ?? '0', documentId })
           setPersistenceStatus('idle')
           boardNameRef.current = name
@@ -1804,12 +1872,27 @@ export default function Canvas({
           const key = `${session.documentId}:${session.generation}`
           const durability = sessionDurability.current.get(key) ?? publication ?? Promise.resolve()
           setPersistenceStatus('writing')
+          // A stranded collab publish retries forever (publishCollabScene) and
+          // would otherwise block navigation indefinitely. Bound the wait so
+          // the user can always leave the board; the in-flight publish keeps
+          // retrying in the background and reaches the durable outbox when it can.
+          let settled = false
+          const bail = setTimeout(() => {
+            if (settled) return
+            settled = true
+            log('error', `Collab publication did not settle; allowing navigation to proceed for ${session.documentId}`)
+            return pendingResult(requestId, null, null, null)
+          }, 10_000)
           durability
             .then(() => {
+              settled = true
+              clearTimeout(bail)
               if (collabSession.current?.generation === session.generation) setPersistenceStatus('queued')
               return pendingResult(requestId, null, null, null)
             })
             .catch((err: unknown) => {
+              settled = true
+              clearTimeout(bail)
               if (collabSession.current?.generation === session.generation) setPersistenceStatus('retrying')
               return pendingResult(requestId, null, null, String(err))
             })
@@ -1822,7 +1905,7 @@ export default function Canvas({
         localSaveInFlight.current.then(() => {
           const scene = pending.current
           if (scene) {
-            const { name, json } = serialize(scene)
+            const { name, json } = serialize(scene, slidesRef.current)
             return pendingResult(requestId, name, json, null)
           }
           return pendingResult(requestId, null, null, null)
@@ -1953,6 +2036,7 @@ export default function Canvas({
               elements: data.elements ?? [],
               appState: data.appState ?? undefined,
               appStateVersion: data.collaboration?.appStateVersion,
+              excalibur: data.excalibur ? { slides: readSlides(data) } : undefined,
               fileVersions: Object.fromEntries(Object.entries(snapshotFiles).map(([id, file]) => [id, file.version ?? 0])),
             }
             await applyRemoteScene(message, result.snapshotSequence)
@@ -2163,8 +2247,8 @@ export default function Canvas({
         if (!pointerTimer.current) pointerTimer.current = setTimeout(flushPointer, POINTER_UPDATE_INTERVAL_MS)
       }
     }
-    // A view borrowed from the followed user is not the user's own place on the board.
-    if (trackingView.current && !appState.userToFollow) {
+    // A view borrowed from the followed user (or the Slides presenter) is not the user's own place on the board.
+    if (trackingView.current && !appState.userToFollow && !presentingRef.current) {
       const view: Viewport = { scrollX: appState.scrollX, scrollY: appState.scrollY, zoom: appState.zoom.value }
       if (!sameView(lastView.current, view)) {
         lastView.current = view
@@ -2385,6 +2469,17 @@ export default function Canvas({
         </div>
       )}
       {syncStatus && <PersistenceBadge status={syncStatus} onFitChange={setBadgeFits} />}
+      <Slides
+        key={board.key}
+        boardName={board.name}
+        slides={slides}
+        onChange={markSlidesChanged}
+        getApi={getApi}
+        onPresentingChange={(presenting) => {
+          presentingRef.current = presenting
+          onPresentingChange?.(presenting)
+        }}
+      />
     </div>
   )
 }
