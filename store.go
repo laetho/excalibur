@@ -754,7 +754,10 @@ func moveToTrash(path string) error {
 		}
 		destination = filepath.Join(trash, fmt.Sprintf("%s %d%s", strings.TrimSuffix(base, filepath.Ext(base)), n, filepath.Ext(base)))
 	}
-	return os.Rename(path, destination)
+	// transferPath falls back to copy+delete on EXDEV (cross-device), so trashing
+	// still works when the boards folder and the OS Trash live on different
+	// filesystems (e.g. a boards path on a separate mount).
+	return transferPath(path, destination, false)
 }
 
 func (s *Store) viewportKey(id string) string {
