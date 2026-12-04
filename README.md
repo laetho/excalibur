@@ -77,10 +77,13 @@ The panel's **Transition** section decides how the presenter travels between
 slides. It is a cubic-bezier easing plus a duration in milliseconds, drawn as a
 curve with presets for the shapes worth reaching for — Cut (0 ms, an instant
 switch), Linear, Ease, Glide (the default, an ease-out), Ease in, Ease out,
-Smooth, and Overshoot, which passes the target and settles back. The four
-control points are editable, so a curve can be tuned by hand; the x handles stay
-inside 0-1 the way CSS requires, while y is free. The transition belongs to the
-deck, so it is saved in the board file and syncs with it.
+Smooth, and Overshoot, which passes the target and settles back. The curve is the
+editor: drag either control point and the easing follows, with the tangent lines
+showing which way each handle pulls. The four numbers stay editable for precision;
+x stays inside 0-1 the way CSS requires, while y is free, so a handle can be pulled
+above the square — the plot sits in the middle of its box with room around it for
+exactly that. The transition belongs to the deck, so it is saved in the board file
+and syncs with it.
 
 Each row in the panel has a frame button that opens the framing editor for that
 slide: the camera pulls back a little and a purple bounding box appears over the

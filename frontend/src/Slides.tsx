@@ -44,10 +44,26 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 const formatCoord = (value: number) => (Number.isFinite(value) ? String(Math.round(value)) : '–')
 const formatZoom = (value: number) => (Number.isFinite(value) ? String(Math.round(value * 100) / 100) : '–')
 
-/** The easing drawn as an SVG path in a 0-100 box, with y growing upwards. */
+/**
+ * Room around the unit square in the curve editor, in 0-100 curve units. It is
+ * what makes the plot land centred in its box whether or not a handle overshoots,
+ * and it is how far a handle can be dragged past 0 and 1.
+ */
+const CURVE_PAD = 60
+/** The editor's viewBox side, with the unit square in the middle of it. */
+const CURVE_VIEW = 100 + CURVE_PAD * 2
+/** Handles may leave the square, but not the box that draws them. */
+const CURVE_MIN_Y = -CURVE_PAD / 100
+const CURVE_MAX_Y = 1 + CURVE_PAD / 100
+
+/** Curve space: x runs left to right, y grows upwards like the easing it draws. */
+const curveX = (value: number) => value * 100
+const curveY = (value: number) => 100 - value * 100
+
+/** The easing drawn as an SVG path through the unit square. */
 function easingPath(easing: SlideEasing): string {
   const [x1, y1, x2, y2] = easing
-  return `M 0 100 C ${x1 * 100} ${100 - y1 * 100} ${x2 * 100} ${100 - y2 * 100} 100 0`
+  return `M 0 100 C ${curveX(x1)} ${curveY(y1)} ${curveX(x2)} ${curveY(y2)} 100 0`
 }
 
 /** The viewport currently on the canvas. */
@@ -240,11 +256,44 @@ export default function Slides({
     [onTransitionChange, transition],
   )
 
+  /** Drag a control point of the curve, which is how the easing is tuned by hand. */
+  const startCurveDrag = useCallback(
+    (event: ReactPointerEvent<SVGCircleElement>) => {
+      const svg = event.currentTarget.ownerSVGElement
+      if (!svg) return
+      event.preventDefault()
+      event.stopPropagation()
+      const handle = event.currentTarget.dataset.handle === '2' ? 2 : 1
+      const box = svg.getBoundingClientRect()
+      if (box.width === 0 || box.height === 0) return
+      const easingAt = (clientX: number, clientY: number): SlideEasing => {
+        const unitX = (((clientX - box.left) / box.width) * CURVE_VIEW - CURVE_PAD) / 100
+        const unitY = 1 - (((clientY - box.top) / box.height) * CURVE_VIEW - CURVE_PAD) / 100
+        // CSS keeps both x handles inside [0, 1]; y may leave the square, which is
+        // what an overshoot curve needs.
+        const next: SlideEasing = [...transitionRef.current.easing]
+        const slot = handle === 1 ? 0 : 2
+        next[slot] = Math.min(1, Math.max(0, unitX))
+        next[slot + 1] = Math.min(CURVE_MAX_Y, Math.max(CURVE_MIN_Y, unitY))
+        return next
+      }
+      const onMove = (move: PointerEvent) => {
+        move.preventDefault()
+        onTransitionChange({ ...transitionRef.current, easing: easingAt(move.clientX, move.clientY) })
+      }
+      const onEnd = () => {
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onEnd)
+        window.removeEventListener('pointercancel', onEnd)
+      }
+      window.addEventListener('pointermove', onMove, { passive: false })
+      window.addEventListener('pointerup', onEnd)
+      window.addEventListener('pointercancel', onEnd)
+    },
+    [onTransitionChange],
+  )
+
   const activePreset = TRANSITION_PRESETS.find((preset) => sameTransition(preset.transition, transition))
-  /** The curve box grows with an overshoot handle, so the whole shape stays visible. */
-  const curveAbove = Math.max(0, transition.easing[1], transition.easing[3]) * 100
-  const curveBelow = Math.max(0, -transition.easing[1], -transition.easing[3]) * 100
-  const curveViewBox = `0 ${-curveAbove} 100 ${100 + curveAbove + curveBelow}`
   /** Identifies the row order, so the reorder animation only runs when it changes. */
   const order = slides.map((slide) => slide.id).join('|')
 
@@ -647,9 +696,35 @@ export default function Slides({
               </button>
               {showTransition && (
                 <div className="slides-transition-body">
-                  <svg className="slides-curve" viewBox={curveViewBox} role="img" aria-label="Transition curve">
+                  <svg
+                    className="slides-curve"
+                    viewBox={`${-CURVE_PAD} ${-CURVE_PAD} ${CURVE_VIEW} ${CURVE_VIEW}`}
+                    role="img"
+                    aria-label="Transition curve: drag the handles to shape the easing"
+                  >
+                    <rect className="slides-curve-plot" x="0" y="0" width="100" height="100" />
                     <line className="slides-curve-guide" x1="0" y1="100" x2="100" y2="0" />
+                    <line className="slides-curve-tangent" x1="0" y1="100" x2={curveX(transition.easing[0])} y2={curveY(transition.easing[1])} />
+                    <line className="slides-curve-tangent" x1="100" y1="0" x2={curveX(transition.easing[2])} y2={curveY(transition.easing[3])} />
                     <path className="slides-curve-line" d={easingPath(transition.easing)} />
+                    {[1, 2].map((handle) => {
+                      const slot = handle === 1 ? 0 : 2
+                      const x = curveX(transition.easing[slot])
+                      const y = curveY(transition.easing[slot + 1])
+                      return (
+                        <g key={handle}>
+                          <circle
+                            className="slides-curve-handle-hit"
+                            data-handle={String(handle)}
+                            cx={x}
+                            cy={y}
+                            r="16"
+                            onPointerDown={startCurveDrag}
+                          />
+                          <circle className="slides-curve-handle" cx={x} cy={y} r="6" />
+                        </g>
+                      )
+                    })}
                   </svg>
                   <div className="slides-presets">
                     {TRANSITION_PRESETS.map((preset) => (

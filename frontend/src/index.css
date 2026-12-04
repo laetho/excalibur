@@ -3661,18 +3661,40 @@ body:has(.default-sidebar) .slides-toggle {
   padding: 0 16px 14px;
 }
 
+/* Square, so the unit square in the middle of the viewBox lands centred in the
+   box no matter how far a handle overshoots. */
 .slides-curve {
+  display: block;
   width: 100%;
-  height: 84px;
+  max-width: 190px;
+  aspect-ratio: 1;
+  margin: 0 auto;
   border: 1px solid var(--sidebar-border);
   border-radius: 8px;
   background: var(--control-bg);
+  touch-action: none;
+  user-select: none;
+}
+
+.slides-curve-plot {
+  fill: var(--sidebar-bg);
+  stroke: var(--sidebar-border);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
 }
 
 .slides-curve-guide {
   stroke: var(--sidebar-border);
   stroke-width: 1;
   stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.slides-curve-tangent {
+  stroke: var(--text-secondary);
+  stroke-width: 1;
+  stroke-opacity: 0.35;
+  vector-effect: non-scaling-stroke;
 }
 
 .slides-curve-line {
@@ -3680,6 +3702,24 @@ body:has(.default-sidebar) .slides-toggle {
   stroke: var(--accent);
   stroke-width: 2;
   stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.slides-curve-handle-hit {
+  fill: transparent;
+  stroke: none;
+  cursor: grab;
+}
+
+.slides-curve-handle-hit:active {
+  cursor: grabbing;
+}
+
+.slides-curve-handle {
+  fill: var(--accent);
+  stroke: var(--sidebar-bg);
+  stroke-width: 2;
+  pointer-events: none;
   vector-effect: non-scaling-stroke;
 }
 
