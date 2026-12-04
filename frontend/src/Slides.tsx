@@ -243,19 +243,6 @@ export default function Slides({
     [onTransitionChange, transition],
   )
 
-  const setEasingPart = useCallback(
-    (slot: number, raw: string) => {
-      const value = Number(raw)
-      if (!Number.isFinite(value)) return
-      // Both x handles stay inside [0, 1] like CSS requires; y is free, which is
-      // what lets an overshoot curve pass the target before settling.
-      const easing: SlideEasing = [...transition.easing]
-      easing[slot] = slot === 0 || slot === 2 ? Math.min(1, Math.max(0, value)) : value
-      onTransitionChange({ ...transition, easing })
-    },
-    [onTransitionChange, transition],
-  )
-
   /** Drag a control point of the curve, which is how the easing is tuned by hand. */
   const startCurveDrag = useCallback(
     (event: ReactPointerEvent<SVGCircleElement>) => {
@@ -738,25 +725,18 @@ export default function Slides({
                       </button>
                     ))}
                   </div>
-                  <div className="slides-transition-fields">
-                    <label className="slides-duration" title="How long the move between slides takes">
-                      <input type="number" min="0" max={MAX_TRANSITION_MS} step="20" value={transition.duration} onChange={(event) => setDuration(event.target.value)} />
-                      <span>ms</span>
-                    </label>
-                    {(['x1', 'y1', 'x2', 'y2'] as const).map((label, slot) => (
-                      <label key={label}>
-                        <span>{label}</span>
-                        <input
-                          type="number"
-                          step="0.05"
-                          min={slot === 0 || slot === 2 ? 0 : undefined}
-                          max={slot === 0 || slot === 2 ? 1 : undefined}
-                          value={transition.easing[slot]}
-                          onChange={(event) => setEasingPart(slot, event.target.value)}
-                        />
-                      </label>
-                    ))}
-                  </div>
+                  <label className="slides-duration" title="How long the move between slides takes">
+                    <span>Duration</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max={MAX_TRANSITION_MS}
+                      step="20"
+                      value={transition.duration}
+                      onChange={(event) => setDuration(event.target.value)}
+                    />
+                    <span>ms</span>
+                  </label>
                 </div>
               )}
             </div>
