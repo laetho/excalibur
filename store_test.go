@@ -1436,7 +1436,7 @@ func TestOpenAIRequestIncludesCanvasToolAndOptionalKey(t *testing.T) {
 			http.Error(writer, "invalid request", http.StatusBadRequest)
 			return
 		}
-		if payload.Model != "test-model" || len(payload.Tools) != 2 || payload.Tools[0].Function.Name != canvasToolName || payload.Tools[1].Function.Name != canvasOperationsTool {
+		if payload.Model != "test-model" || len(payload.Tools) != 3 || payload.Tools[0].Function.Name != canvasToolName || payload.Tools[1].Function.Name != canvasOperationsTool || payload.Tools[2].Function.Name != slidesToolName {
 			t.Errorf("unexpected request: %#v", payload)
 		}
 		if payload.ChatTemplateKwargs != nil {

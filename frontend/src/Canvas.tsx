@@ -40,6 +40,7 @@ import {
   collabWarm,
   log,
 	  onAICanvasOperations,
+	  onAISlides,
   onCanvasOpen,
   onCanvasRename,
   onCanvasSetLibrary,
@@ -58,7 +59,7 @@ import { avatarImageUrl, isAvatarEmoji, peerColor } from './collabIdentity'
 import { RemoteCursors, type RemoteCursorData } from './RemoteCursors'
 import { cacheScene, dropScene, takeScene } from './sceneCache'
 import Slides from './Slides'
-import { injectSlides, readSlides, sameSlides, type SlideAnchor } from './slideUtils'
+import { injectSlides, readSlides, regionToAnchor, sameSlides, viewId, type SlideAnchor } from './slideUtils'
 import { useToolbarRoom } from './toolbarRoom'
 
 const SAVE_DEBOUNCE_MS = 300
@@ -442,6 +443,8 @@ export default function Canvas({
   const [badgeFits, setBadgeFits] = useState(true)
   /** App-owned slide anchors for the open board (loaded from, and saved into, the board JSON under `excalibur`). */
   const [slides, setSlides] = useState<SlideAnchor[]>([])
+  /** Bumped when Merlin builds a deck, so the Slides panel opens to show it. */
+  const [slidesOpenRequest, setSlidesOpenRequest] = useState(0)
   const slidesRef = useRef<SlideAnchor[]>([])
   /** True while the Slides presenter holds the camera, so view changes aren't reported as the user's own. */
   const presentingRef = useRef(false)
@@ -1079,6 +1082,10 @@ export default function Canvas({
     },
     [flush, scheduleCollabSync],
   )
+
+  /** The IPC listener below outlives renders, so it reaches the setter through a ref. */
+  const markSlidesChangedRef = useRef(markSlidesChanged)
+  markSlidesChangedRef.current = markSlidesChanged
 
   /**
    * Excalidraw normally clears interaction flags on pointer-up. If a flag gets
@@ -1933,6 +1940,36 @@ export default function Canvas({
 	          instance.setToast({ message: 'Could not apply Merlin’s canvas update', duration: 5000, closable: true })
 	        }
 	      }),
+	      onAISlides((targetBoardId, requested) => {
+	        if (targetBoardId !== boardIdRef.current) return
+	        const instance = api.current
+	        if (!instance) return
+	        const { width, height } = instance.getAppState()
+	        const existing = new Map(slidesRef.current.map((slide) => [slide.id, slide]))
+	        const next: SlideAnchor[] = []
+	        for (const spec of requested) {
+	          if (spec.id) {
+	            // A kept slide contributes its framing; only the title can change.
+	            const kept = existing.get(spec.id)
+	            if (!kept) {
+	              log('error', `Merlin kept an unknown slide: ${spec.id}`)
+	              continue
+	            }
+	            next.push(spec.name ? { ...kept, name: spec.name } : kept)
+	            continue
+	          }
+	          if (!spec.region) continue
+	          next.push(regionToAnchor(spec.region, width, height, viewId(), spec.name))
+	        }
+	        if (next.length === 0) return
+	        markSlidesChangedRef.current(next)
+	        setSlidesOpenRequest((count) => count + 1)
+	        instance.setToast({
+	          message: `Merlin saved ${next.length} slide${next.length === 1 ? '' : 's'} — press Present to walk through them`,
+	          duration: 6000,
+	          closable: true,
+	        })
+	      }),
     ]
     Promise.resolve(canvasReady()).catch((err: unknown) => log('error', `Could not open the selected board: ${String(err)}`))
     window.addEventListener('pagehide', flush)
@@ -2479,6 +2516,7 @@ export default function Canvas({
         key={`slides-${board.key}`}
         boardName={board.name}
         slides={slides}
+        openRequest={slidesOpenRequest}
         onChange={markSlidesChanged}
         getApi={getApi}
         onPresentingChange={(presenting) => {

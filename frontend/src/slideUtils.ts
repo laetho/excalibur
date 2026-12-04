@@ -80,6 +80,35 @@ export function viewToAnchor(view: Viewport, width: number, height: number, id =
   return { id, x: width / (2 * view.zoom) - view.scrollX, y: height / (2 * view.zoom) - view.scrollY, zoom: view.zoom }
 }
 
+/** Excalidraw clamps its camera to these zoom limits. */
+const MIN_ANCHOR_ZOOM = 0.1
+const MAX_ANCHOR_ZOOM = 30
+/** A little air around a framed region, so nothing is clipped at the viewport edge. */
+const FRAME_MARGIN = 1.12
+
+/** A scene-space rectangle a slide should show (how Merlin asks for a slide). */
+export type SlideRegion = { x: number; y: number; width: number; height: number }
+
+/**
+ * Frame a scene rectangle in a canvas of this size. A region says what the
+ * audience should see, so the arithmetic stays here: the anchor is the region
+ * centre and the zoom is whatever fits the region with a little margin. Regions
+ * survive a window resize for the same reason anchors do.
+ */
+export function regionToAnchor(region: SlideRegion, width: number, height: number, id = viewId(), name?: string): SlideAnchor {
+  const fitX = width > 0 && region.width > 0 ? width / (region.width * FRAME_MARGIN) : Number.POSITIVE_INFINITY
+  const fitY = height > 0 && region.height > 0 ? height / (region.height * FRAME_MARGIN) : Number.POSITIVE_INFINITY
+  const fit = Math.min(fitX, fitY)
+  const zoom = Math.min(MAX_ANCHOR_ZOOM, Math.max(MIN_ANCHOR_ZOOM, Number.isFinite(fit) ? fit : 1))
+  return {
+    id,
+    x: region.x + region.width / 2,
+    y: region.y + region.height / 2,
+    zoom,
+    ...(name ? { name } : {}),
+  }
+}
+
 /** Shallow order-sensitive comparison used to avoid re-applying unchanged data. */
 export function sameSlides(a: SlideAnchor[], b: SlideAnchor[]): boolean {
   if (a.length !== b.length) return false

@@ -58,12 +58,14 @@ function animateCamera(
 type SlidesProps = {
   boardName: string
   slides: SlideAnchor[]
+  /** Bumped by the host when Merlin builds a deck, which opens the panel. */
+  openRequest?: number
   onChange: (slides: SlideAnchor[]) => void
   getApi: () => ExcalidrawImperativeAPI | null
   onPresentingChange: (presenting: boolean) => void
 }
 
-export default function Slides({ boardName, slides, onChange, getApi, onPresentingChange }: SlidesProps) {
+export default function Slides({ boardName, slides, openRequest = 0, onChange, getApi, onPresentingChange }: SlidesProps) {
   const [open, setOpen] = useState(false)
   const [presenting, setPresenting] = useState(false)
   const [current, setCurrent] = useState(0)
@@ -92,6 +94,16 @@ export default function Slides({ boardName, slides, onChange, getApi, onPresenti
     setCurrent(0)
     currentRef.current = 0
   }, [stopAnimation])
+
+  // A deck built outside the panel (Merlin) opens it, so the new slides are
+  // visible without hunting for the toggle. The first value only seeds the ref,
+  // so a board change does not pop the panel open by itself.
+  const openRequestRef = useRef(openRequest)
+  useEffect(() => {
+    if (openRequest === openRequestRef.current) return
+    openRequestRef.current = openRequest
+    setOpen(true)
+  }, [openRequest])
 
   // If this Slides instance unmounts (e.g. the board switched mid-presentation),
   // release the canvas so it reports the user's own views again, and never leave

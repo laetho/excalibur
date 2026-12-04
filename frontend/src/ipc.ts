@@ -378,6 +378,21 @@ export function onAICanvasOperations(cb: (boardId: string, json: string) => void
 }
 
 /**
+ * One slide in a deck Merlin built: a new slide frames a scene region, while a
+ * kept slide only carries the id of a slide the board already stores.
+ */
+export type AISlideRequest = {
+  id?: string
+  name?: string
+  region?: { x: number; y: number; width: number; height: number }
+}
+
+/** A validated slide deck for the open board. */
+export function onAISlides(cb: (boardId: string, slides: AISlideRequest[]) => void): Promise<Unlisten> {
+  return listen<{ boardId: string; slides: AISlideRequest[] }>('canvas:ai-slides', (payload) => cb(payload.boardId, payload.slides))
+}
+
+/**
  * A fragment of the active streamed Merlin response: answer and thinking
  * fragments are appended, while status replaces the loader line's label.
  */

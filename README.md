@@ -64,14 +64,29 @@ URL may be a server root, a `/v1` base URL, or the full `/chat/completions`
 endpoint. API keys are optional.
 
 The chat harness advertises `get_canvas_file` for reading the current
-`.excalidraw` JSON and `apply_canvas_operations` for granular
-add/update/delete element edits. The model must inspect the current
-file first; edits are validated, limited to 100 operations, rejected if the
-user switches canvases, and applied through Excalidraw's normal undo, save, and
-collaboration paths. Canvas data is sent only when the model calls the read
-tool. The harness supports iterative inspect/edit cycles for larger requests,
-with a bounded tool budget and a final tool-free summary turn to prevent runaway
-loops. The panel keeps chat local to the current app session.
+`.excalidraw` JSON, `apply_canvas_operations` for granular add/update/delete
+element edits, and `apply_slides` for building the board's presentation. The
+model must inspect the current file first; edits are validated, limited to 100
+operations, rejected if the user switches canvases, and applied through
+Excalidraw's normal undo, save, and collaboration paths. Canvas data is sent
+only when the model calls the read tool. The harness supports iterative
+inspect/edit cycles for larger requests, with a bounded tool budget and a final
+tool-free summary turn to prevent runaway loops. The panel keeps chat local to
+the current app session.
+
+Merlin can also build the board's slide deck. A deck is the complete list of
+slides in presentation order: a new slide frames a scene-space region, and the
+presenter centres and zooms to fit it, so the model never has to guess a zoom
+level or divide by the viewport size. An existing slide is kept by the id the
+read tool reports, which is how a deck gets reordered or renamed without
+resending coordinates. The backend validates the deck (ids that exist on the
+board, one entry per slide, at most 60 slides) and emits it to the canvas, which
+turns regions into camera anchors with its live viewport size and saves them
+through the normal board path, so decks travel inside the file and sync to
+collaborators like any other scene data. `get_canvas_file` reports the current
+deck plus `bounds`, the rectangle around the whole board, which is what an
+overview slide frames. A deck Merlin builds opens the Slides panel and raises a
+toast, so pressing Present is the only step left.
 
 The read tool returns a compacted view of the board, not the file bytes. Image
 payloads in the `files` map are reduced to their id, mime type, and size, and
@@ -92,7 +107,8 @@ Models that ignore the required tool are retried and ultimately return an
 explicit error without claiming that the canvas was modified.
 
 While a turn runs, the panel shows a single loader line naming the current step
-("Reading the board", "Drawing", "Wrapping up") instead of the raw stream of
+("Reading the board", "Drawing", "Building the deck", "Wrapping up") instead of
+the raw stream of
 reasoning and tool output. The label switches before each step starts, so it
 already says "Drawing" while the model is generating the edit rather than after
 it lands. Reasoning stays available behind a collapsed "Thinking" disclosure

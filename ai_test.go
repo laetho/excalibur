@@ -11,6 +11,8 @@ type canvasContextView struct {
 	AppState        map[string]any            `json:"appState"`
 	Files           map[string]map[string]any `json:"files"`
 	Elements        []map[string]any          `json:"elements"`
+	Slides          []map[string]any          `json:"slides"`
+	Bounds          map[string]float64        `json:"bounds"`
 	OmittedElements int                       `json:"omittedElements"`
 	OmittedByType   map[string]int            `json:"omittedByType"`
 	Note            string                    `json:"note"`
@@ -200,4 +202,107 @@ func mustMarshal(t *testing.T, value any) string {
 		t.Fatal(err)
 	}
 	return string(encoded)
+}
+
+func TestCanvasContextDocumentReportsDeckAndBounds(t *testing.T) {
+	board := map[string]any{
+		"type": "excalidraw",
+		"excalibur": map[string]any{
+			"slides": []any{
+				map[string]any{"id": "s1", "x": 100, "y": 200, "zoom": 0.5, "name": "Intro"},
+				map[string]any{"id": "s2", "x": 900, "y": 200, "zoom": 1},
+				map[string]any{"id": "", "x": 0, "y": 0, "zoom": 1},
+				map[string]any{"id": "s3", "x": 0, "y": 0, "zoom": 0},
+			},
+		},
+		"elements": []any{
+			map[string]any{"id": "a", "type": "rectangle", "x": 100, "y": 200, "width": 400, "height": 300},
+			map[string]any{"id": "b", "type": "text", "x": 700, "y": 100, "width": 200, "height": 50, "text": "hi"},
+			map[string]any{"id": "gone", "type": "rectangle", "x": 90000, "y": 90000, "width": 10, "height": 10, "isDeleted": true},
+		},
+	}
+	view, _ := decodeCanvasContext(t, mustCanvasContext(t, []byte(mustMarshal(t, board))))
+	if len(view.Slides) != 2 {
+		t.Fatalf("slides = %#v, want the two valid anchors", view.Slides)
+	}
+	if view.Slides[0]["id"] != "s1" || view.Slides[0]["name"] != "Intro" {
+		t.Errorf("first slide = %#v", view.Slides[0])
+	}
+	if _, named := view.Slides[1]["name"]; named {
+		t.Errorf("untitled slide grew a name: %#v", view.Slides[1])
+	}
+	if view.Bounds["x"] != 100 || view.Bounds["y"] != 100 || view.Bounds["width"] != 800 || view.Bounds["height"] != 400 {
+		t.Errorf("bounds = %#v, want x=100 y=100 width=800 height=400", view.Bounds)
+	}
+}
+
+func TestAISlideDeckValidation(t *testing.T) {
+	existing := map[string]string{"s1": "Intro", "s2": "Detail"}
+	region := &aiSlideRegion{X: 0, Y: 0, Width: 400, Height: 300}
+	deck := func(slides ...aiSlideSpec) aiSlideDeck {
+		return aiSlideDeck{ExpectedFilename: "Board.excalidraw", Slides: slides}
+	}
+
+	if err := deck(
+		aiSlideSpec{Name: "Overview", Region: region},
+		aiSlideSpec{ID: "s1"},
+		aiSlideSpec{ID: "s2", Name: "Detail (renamed)"},
+	).validate(existing); err != nil {
+		t.Fatalf("valid deck rejected: %v", err)
+	}
+
+	cases := map[string]struct {
+		deck aiSlideDeck
+		want string
+	}{
+		"missing filename":  {aiSlideDeck{Slides: []aiSlideSpec{{Name: "A", Region: region}}}, "expectedFilename is required"},
+		"empty deck":        {deck(), "provide between 1 and"},
+		"unknown id":        {deck(aiSlideSpec{ID: "nope"}), `no slide with id "nope"`},
+		"id and region":     {deck(aiSlideSpec{ID: "s1", Region: region}), "must not send a region"},
+		"duplicate id":      {deck(aiSlideSpec{ID: "s1"}, aiSlideSpec{ID: "s1"}), "appears twice"},
+		"missing region":    {deck(aiSlideSpec{Name: "A"}), "give the slide a region"},
+		"untitled":          {deck(aiSlideSpec{Region: region}), "give the slide a short title"},
+		"zero width":        {deck(aiSlideSpec{Name: "A", Region: &aiSlideRegion{Width: 0, Height: 10}}), "greater than zero"},
+		"absurd coordinate": {deck(aiSlideSpec{Name: "A", Region: &aiSlideRegion{X: 1e9, Width: 10, Height: 10}}), "plain scene coordinate"},
+	}
+	for name, test := range cases {
+		err := test.deck.validate(existing)
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: error = %v, want one mentioning %q", name, err, test.want)
+		}
+	}
+
+	tooMany := make([]aiSlideSpec, maxAISlides+1)
+	for index := range tooMany {
+		tooMany[index] = aiSlideSpec{Name: "A", Region: region}
+	}
+	if err := deck(tooMany...).validate(existing); err == nil || !strings.Contains(err.Error(), "provide between") {
+		t.Errorf("oversized deck error = %v", err)
+	}
+}
+
+func TestParseAISlideDeckRejectsUnknownFields(t *testing.T) {
+	if _, err := parseAISlideDeck(`{"expectedFilename":"Board.excalidraw","slides":[{"name":"A","x":1}]}`); err == nil {
+		t.Fatal("stray field behind a missing region was accepted")
+	}
+	deck, err := parseAISlideDeck(`{"expectedFilename":"Board.excalidraw","slides":[{"name":"A","region":{"x":0,"y":0,"width":10,"height":10}}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deck.Slides) != 1 || deck.Slides[0].Region == nil || deck.Slides[0].Region.Width != 10 {
+		t.Fatalf("deck = %#v", deck)
+	}
+}
+
+func TestPresentationIntent(t *testing.T) {
+	for _, prompt := range []string{"Make me a presentation of this board", "build a slide deck", "create slides for the workshop", "give me a walkthrough"} {
+		if !presentationIntent(prompt) {
+			t.Errorf("presentationIntent(%q) = false", prompt)
+		}
+	}
+	for _, prompt := range []string{"draw a flowchart", "what does this box say?", "rename the title element"} {
+		if presentationIntent(prompt) {
+			t.Errorf("presentationIntent(%q) = true", prompt)
+		}
+	}
 }

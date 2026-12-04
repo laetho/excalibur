@@ -156,6 +156,12 @@ export function onAICanvasOperations(cb: (boardId: string, json: string) => void
   return Promise.resolve(() => {})
 }
 
+/** A slide deck produced by the Wails AI harness. */
+export function onAISlides(cb: (boardId: string, slides: ipc.AISlideRequest[]) => void): Promise<Unlisten> {
+  if (isWails) return ipc.onAISlides(cb)
+  return Promise.resolve(() => {})
+}
+
 // MARK: - Request plumbing (Swift mode)
 //
 // Swift calls `window.whiteboards.renderThumbnail(json, maxSize)` and awaits the returned Promise,

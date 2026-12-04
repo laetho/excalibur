@@ -22,9 +22,14 @@ import (
 const (
 	canvasToolName         = "get_canvas_file"
 	canvasOperationsTool   = "apply_canvas_operations"
+	slidesToolName         = "apply_slides"
 	maxCanvasOperations    = 100
 	maxCanvasOperationArgs = 2 << 20
 	maxAIToolRounds        = 10
+	// maxAISlides caps one deck so a presentation request stays a presentation
+	// instead of a slide per element.
+	maxAISlides       = 60
+	maxSlideArguments = 64 << 10
 	// maxDiagramOperations caps one diagram so a large request becomes a
 	// high-level view instead of a wall of boxes.
 	maxDiagramOperations  = 24
@@ -286,6 +291,75 @@ type canvasOperationsInput struct {
 	Operations       []canvasOperation `json:"operations"`
 }
 
+// aiTools is the advertised tool set for one Merlin turn.
+func aiTools() []any {
+	return []any{canvasTool, canvasOperationsToolDefinition, slidesToolDefinition}
+}
+
+// slidesToolDefinition lets Merlin build the board's deck. A new slide is a
+// scene-space region; the presenter fits it to the live canvas, so the model
+// never has to divide by the viewport size to pick a zoom level.
+var slidesToolDefinition = map[string]any{
+	"type": "function",
+	"function": map[string]any{
+		"name":        slidesToolName,
+		"description": "Replace the open board's slide deck, which the Slides presenter walks through. Call get_canvas_file first: its slides array is the current deck and its bounds is the whole board. Each slide either frames a scene-space region as a new slide, or keeps an existing slide by id (optionally renamed). The array becomes the complete deck, in presentation order.",
+		"parameters": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"expectedFilename": map[string]any{"type": "string", "description": "The exact filename returned by get_canvas_file. The deck is rejected if the user has switched canvases."},
+				"slides": map[string]any{
+					"type":     "array",
+					"minItems": 1,
+					"maxItems": maxAISlides,
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"id":   map[string]any{"type": "string", "description": "An existing slide id from get_canvas_file. Keeps that slide's framing; use it to reorder or rename slides you already have."},
+							"name": map[string]any{"type": "string", "description": "Short slide title shown in the presenter. Required for a new slide."},
+							"region": map[string]any{
+								"type":        "object",
+								"description": "Scene-space rectangle the slide should show, usually a frame or a group of elements. The presenter centres and zooms so this region fills the viewport.",
+								"properties": map[string]any{
+									"x":      map[string]any{"type": "number", "description": "Left edge in absolute scene coordinates."},
+									"y":      map[string]any{"type": "number", "description": "Top edge in absolute scene coordinates."},
+									"width":  map[string]any{"type": "number", "description": "Region width in scene units."},
+									"height": map[string]any{"type": "number", "description": "Region height in scene units."},
+								},
+								"required":             []string{"x", "y", "width", "height"},
+								"additionalProperties": false,
+							},
+						},
+						"additionalProperties": false,
+					},
+				},
+			},
+			"required":             []string{"expectedFilename", "slides"},
+			"additionalProperties": false,
+		},
+	},
+}
+
+// aiSlideRegion is a scene-space rectangle a slide should frame.
+type aiSlideRegion struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
+// aiSlideSpec is one deck entry: a new framed region, or an existing slide.
+type aiSlideSpec struct {
+	ID     string         `json:"id,omitempty"`
+	Name   string         `json:"name,omitempty"`
+	Region *aiSlideRegion `json:"region,omitempty"`
+}
+
+type aiSlideDeck struct {
+	ExpectedFilename string        `json:"expectedFilename"`
+	Slides           []aiSlideSpec `json:"slides"`
+}
+
 func chatCompletionsURL(base string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(base))
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
@@ -466,6 +540,8 @@ You can modify the drawing with apply_canvas_operations, which exposes the full 
 
 Diagrams: when the user asks for a diagram, pick the fitting form - flowchart for processes, relationship map for dependencies, mind map for concept hierarchies, architecture map for system design, swimlane for cross-actor processes, and class, ER, or sequence diagrams built from boxes, labels, and arrows. Budgets are hard limits on the whole diagram, labels and arrows included: at most 8 shapes in one diagram (6 boxes for class, ER, architecture, and relationship diagrams, 4 lifelines for a sequence diagram, 3-10 steps for a flowchart, 4-6 branches for a mind map). The canvas tool rejects a diagram larger than that, so count before you send. When the request needs more than the budget - for example fifteen classes - draw the most important subset and list the rest as text in your reply; do not ask a follow-up question first. Lay boxes out on a grid with 200-300 unit horizontal and 100-150 unit vertical gaps (columns = ceil(sqrt(count))), or radially around the central topic for mind maps. Use strokeColor #1e1e1e with fills #a5d8ff for primary, #b2f2bb for secondary, #ffd43b for the focus element, and #ffc9c9 for warnings. Bind label text to its container and use fontFamily 5 with fontSize 20. Place new diagrams clear of existing content so the current drawing stays intact.
 
+Presentations: the board can carry a slide deck that the Slides presenter walks through, and get_canvas_file reports it as slides (ids, titles, camera anchors) plus bounds, the rectangle that holds the whole board. apply_slides replaces the deck. A slide either frames a scene region for a new slide with a short title, or keeps an existing slide by its id, which is how you reorder or rename a deck the board already has. Build the deck the audience should see: prefer frames on the board, otherwise group elements by proximity and by headings, follow reading order (top to bottom, left to right), one idea per slide, and open with an overview framed on bounds when the board is large. A region should hug the shapes and labels of its idea rather than a wide margin of empty space. Never send coordinates for a slide you are only keeping, and never describe a deck in prose instead of calling apply_slides.
+
 Style: the chat is a narrow side panel, so never send prose walls.
 - After a canvas edit: a short summary only - at most three bullets or two sentences saying what changed and anything the user must decide.
 - When the user asks a question about the board: a compact structured answer. Optionally open with a short bold heading, then short bullets grouped under a heading or two, with one fitting emoji per heading or bullet for scanning. Keep it to about six bullets.
@@ -522,16 +598,19 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 	client := newAIHTTPClient()
 	editRequested := false
 	diagramRequested := false
+	presentationRequested := false
 	for index := len(history) - 1; index >= 0; index-- {
 		if history[index].Role == "user" {
 			editRequested = canvasEditIntent(history[index].Content)
 			diagramRequested = diagramIntent(history[index].Content)
+			presentationRequested = presentationIntent(history[index].Content)
 			break
 		}
 	}
 	canvasInspected := false
 	canvasEdited := false
 	canvasOmitted := false
+	slidesApplied := false
 	emitDelta := func(kind aiStreamKind, delta string) {
 		if delta != "" && requestID != "" {
 			a.emit("ai:stream", map[string]string{"requestId": requestID, "kind": string(kind), "delta": delta})
@@ -555,8 +634,11 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 		} else if editRequested && !canvasEdited {
 			toolChoice = forceToolChoice(canvasOperationsTool)
 			emitStatus("Drawing")
+		} else if presentationRequested && !slidesApplied {
+			toolChoice = forceToolChoice(slidesToolName)
+			emitStatus("Building the deck")
 		}
-		answerIsSafe := canvasInspected && (!editRequested || canvasEdited)
+		answerIsSafe := canvasInspected && (!editRequested || canvasEdited) && (!presentationRequested || slidesApplied)
 		onDelta := func(kind aiStreamKind, delta string) {
 			// Models may reason while preparing required tool calls. Surface that
 			// explicitly, but continue hiding premature prose that could falsely
@@ -565,7 +647,7 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 				emitDelta(kind, delta)
 			}
 		}
-		message, err := requestAIWithToolChoiceStream(client, endpoint, config, messages, []any{canvasTool, canvasOperationsToolDefinition}, toolChoice, onDelta)
+		message, err := requestAIWithToolChoiceStream(client, endpoint, config, messages, aiTools(), toolChoice, onDelta)
 		if err != nil {
 			return "", err
 		}
@@ -589,6 +671,15 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 					reminder += " The board was too large to inspect in full, so if the missing elements matter, tell the user which part of the board you could not see instead of guessing."
 				}
 				messages = append(messages, message, openAIMessage{Role: "system", Content: reminder})
+				continue
+			}
+			if presentationRequested && !slidesApplied {
+				// The deck is a tool call, not something to describe; a prose
+				// description of slides would leave the board unchanged.
+				messages = append(messages, message, openAIMessage{
+					Role:    "system",
+					Content: "You described a presentation instead of building one. Invoke apply_slides now with the deck as the slides array, and do not print slide coordinates in the chat.",
+				})
 				continue
 			}
 			return content, nil
@@ -635,6 +726,25 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 				} else {
 					canvasEdited = true
 				}
+			case slidesToolName:
+				if !canvasInspected {
+					err = errors.New("inspect the current board with get_canvas_file before building a slide deck")
+				} else {
+					emitStatus("Building the deck")
+					result, err = a.applySlidesForAI(boardID, call.Function.Arguments)
+					if err != nil && !errors.Is(err, errAIChatBoardChanged) {
+						emitStatus("Retrying the deck")
+					}
+				}
+				if errors.Is(err, errAIChatBoardChanged) {
+					return "", err
+				}
+				if err != nil {
+					encoded, _ := json.Marshal(map[string]string{"error": err.Error()})
+					result = string(encoded)
+				} else {
+					slidesApplied = true
+				}
 			default:
 				result = fmt.Sprintf(`{"error":"unsupported tool %q"}`, call.Function.Name)
 			}
@@ -646,6 +756,9 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 	}
 	if editRequested && !canvasEdited {
 		return "", errors.New("Dramallama did not invoke the required canvas editing tool; no canvas changes were applied")
+	}
+	if presentationRequested && !slidesApplied {
+		return "", errors.New("Dramallama did not invoke the required slide tool; the board's deck is unchanged")
 	}
 
 	// Do not fail the whole chat after useful canvas work just because the model
@@ -682,6 +795,21 @@ func diagramIntent(prompt string) bool {
 	return false
 }
 
+// presentationIntent reports whether the prompt asks for a slide deck, which is
+// when Merlin has to call the slide tool instead of describing slides.
+func presentationIntent(prompt string) bool {
+	lower := strings.ToLower(strings.TrimSpace(prompt))
+	for _, phrase := range []string{
+		"presentation", "slide deck", "deck", "slides", "present ", "walkthrough",
+		"walk through", "storyline", "tell the story",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 // diagramBudgetError rejects a diagram that grew past maxDiagramOperations so
 // the model has to simplify instead of filling the board. The prompt states the
 // same budget; this backs it up because a paragraph alone does not stop a model
@@ -701,7 +829,7 @@ func diagramBudgetError(arguments string) error {
 }
 
 func requestAI(client *http.Client, endpoint string, config AIConfig, messages []openAIMessage) (openAIMessage, error) {
-	return requestAIWithTools(client, endpoint, config, messages, []any{canvasTool, canvasOperationsToolDefinition})
+	return requestAIWithTools(client, endpoint, config, messages, aiTools())
 }
 
 func requestAIWithTools(client *http.Client, endpoint string, config AIConfig, messages []openAIMessage, tools []any) (openAIMessage, error) {
@@ -1052,6 +1180,14 @@ func canvasContextDocument(data []byte) (any, bool) {
 		"appState": canvasContextAppState(scene["appState"]),
 		"files":    canvasContextFiles(scene["files"]),
 	}
+	// The deck and the board's bounding box are what a presentation is built
+	// from, so they travel with the elements.
+	if slides := slidesFromScene(scene); len(slides) > 0 {
+		document["slides"] = slides
+	}
+	if bounds := canvasElementBounds(rawElements); bounds != nil {
+		document["bounds"] = bounds
+	}
 	base, err := json.Marshal(document)
 	if err != nil {
 		return canvasContextText(string(data)), false
@@ -1232,6 +1368,118 @@ func canvasContextAppState(value any) map[string]any {
 	return trimmed
 }
 
+// slidesFromScene returns the board's stored slide anchors, trimmed to the
+// fields a deck is described by. Anchors are camera centre points plus a zoom,
+// which is what the Slides presenter restores.
+func slidesFromScene(scene map[string]any) []map[string]any {
+	excalibur, _ := scene["excalibur"].(map[string]any)
+	stored, _ := excalibur["slides"].([]any)
+	slides := make([]map[string]any, 0, len(stored))
+	for _, item := range stored {
+		slide, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := slide["id"].(string)
+		x, hasX := jsonFloat(slide["x"])
+		y, hasY := jsonFloat(slide["y"])
+		zoom, hasZoom := jsonFloat(slide["zoom"])
+		if id == "" || !hasX || !hasY || !hasZoom || zoom <= 0 {
+			continue
+		}
+		anchor := map[string]any{"id": id, "x": roundCanvasNumber(x), "y": roundCanvasNumber(y), "zoom": roundCanvasNumber(zoom)}
+		if name, _ := slide["name"].(string); strings.TrimSpace(name) != "" {
+			anchor["name"] = name
+		}
+		slides = append(slides, anchor)
+	}
+	return slides
+}
+
+// canvasSlideIDs maps the board's stored slide ids to their titles so a deck can
+// refer to slides it keeps.
+func canvasSlideIDs(data []byte) map[string]string {
+	var scene map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&scene); err != nil {
+		return nil
+	}
+	ids := make(map[string]string, 8)
+	for _, slide := range slidesFromScene(scene) {
+		id, _ := slide["id"].(string)
+		name, _ := slide["name"].(string)
+		ids[id] = name
+	}
+	return ids
+}
+
+// canvasElementBounds is the scene rectangle that holds every element, which is
+// what an overview slide frames. Deleted elements are ignored.
+func canvasElementBounds(elements []any) map[string]any {
+	minX, minY := math.Inf(1), math.Inf(1)
+	maxX, maxY := math.Inf(-1), math.Inf(-1)
+	count := 0
+	for _, raw := range elements {
+		element, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if deleted, _ := element["isDeleted"].(bool); deleted {
+			continue
+		}
+		x, hasX := jsonFloat(element["x"])
+		y, hasY := jsonFloat(element["y"])
+		if !hasX || !hasY {
+			continue
+		}
+		width, _ := jsonFloat(element["width"])
+		height, _ := jsonFloat(element["height"])
+		minX = math.Min(minX, x)
+		minY = math.Min(minY, y)
+		maxX = math.Max(maxX, x+width)
+		maxY = math.Max(maxY, y+height)
+		count++
+	}
+	if count == 0 {
+		return nil
+	}
+	return map[string]any{
+		"x":      roundCanvasNumber(minX),
+		"y":      roundCanvasNumber(minY),
+		"width":  roundCanvasNumber(maxX - minX),
+		"height": roundCanvasNumber(maxY - minY),
+	}
+}
+
+// jsonFloat reads a scene number regardless of whether the document was decoded
+// with json.Number or into plain floats.
+func jsonFloat(value any) (float64, bool) {
+	var number float64
+	switch typed := value.(type) {
+	case json.Number:
+		parsed, err := typed.Float64()
+		if err != nil {
+			return 0, false
+		}
+		number = parsed
+	case float64:
+		number = typed
+	default:
+		return 0, false
+	}
+	if math.IsNaN(number) || math.IsInf(number, 0) {
+		return 0, false
+	}
+	return number, true
+}
+
+// roundCanvasNumber trims scene coordinates to centimetres so a large deck does
+// not spend bytes on float noise nobody can see.
+func roundCanvasNumber(value float64) float64 {
+	return math.Round(value*100) / 100
+}
+
 // canvasContextText keeps unparsable board content inside the same budget.
 func canvasContextText(data string) string {
 	if len(data) <= maxCanvasContextBytes {
@@ -1289,6 +1537,106 @@ func (a *App) canvasDataForAI(boardID string) (string, []byte, error) {
 	}
 	data, err := a.store.readBoard(*board)
 	return board.ID, data, err
+}
+
+// applySlidesForAI validates a deck and hands it to the open board. The webview
+// owns the anchors - they live in React state and inside the saved JSON - so the
+// backend validates and emits, and the canvas turns regions into camera anchors
+// with its live viewport size and saves the deck through its normal path.
+func (a *App) applySlidesForAI(boardID, arguments string) (string, error) {
+	if len(arguments) > maxSlideArguments {
+		return "", errors.New("slide deck request is too large")
+	}
+	name, data, err := a.canvasDataForAI(boardID)
+	if err != nil {
+		return "", err
+	}
+	deck, err := parseAISlideDeck(arguments)
+	if err != nil {
+		return "", err
+	}
+	if deck.ExpectedFilename != name {
+		return "", errors.New("the open canvas changed; call get_canvas_file again before building slides")
+	}
+	if err := deck.validate(canvasSlideIDs(data)); err != nil {
+		return "", err
+	}
+	a.emit("canvas:ai-slides", map[string]any{"boardId": boardID, "slides": deck.Slides})
+	encoded, err := json.Marshal(map[string]any{
+		"ok":     true,
+		"slides": len(deck.Slides),
+		"note":   "the deck is saved; the Slides panel lists it and Present walks through it",
+	})
+	return string(encoded), err
+}
+
+// parseAISlideDeck decodes the tool arguments strictly: the schema is closed, so
+// an unexpected field is a mistake worth reporting instead of ignoring.
+func parseAISlideDeck(arguments string) (aiSlideDeck, error) {
+	var deck aiSlideDeck
+	decoder := json.NewDecoder(strings.NewReader(arguments))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&deck); err != nil {
+		return aiSlideDeck{}, fmt.Errorf("invalid slide deck: %w", err)
+	}
+	return deck, nil
+}
+
+// validate checks one deck against the slides the board already stores. A deck is
+// a full replacement, so an existing slide has to be kept by id.
+func (deck aiSlideDeck) validate(existing map[string]string) error {
+	if strings.TrimSpace(deck.ExpectedFilename) == "" {
+		return errors.New("expectedFilename is required; pass the filename returned by get_canvas_file")
+	}
+	if len(deck.Slides) == 0 || len(deck.Slides) > maxAISlides {
+		return fmt.Errorf("provide between 1 and %d slides", maxAISlides)
+	}
+	used := make(map[string]struct{}, len(deck.Slides))
+	for index, slide := range deck.Slides {
+		slot := index + 1
+		title := strings.TrimSpace(slide.Name)
+		if utf8.RuneCountInString(title) > 80 {
+			return fmt.Errorf("slide %d: keep the title under 80 characters", slot)
+		}
+		if id := strings.TrimSpace(slide.ID); id != "" {
+			if slide.Region != nil {
+				return fmt.Errorf("slide %d: %q keeps an existing slide, so it must not send a region; frame a new slide without an id", slot, id)
+			}
+			if _, ok := existing[id]; !ok {
+				return fmt.Errorf("slide %d: no slide with id %q on this board; use an id returned by get_canvas_file, or frame a new region", slot, id)
+			}
+			if _, duplicate := used[id]; duplicate {
+				return fmt.Errorf("slide %d: slide %q appears twice in the deck", slot, id)
+			}
+			used[id] = struct{}{}
+			continue
+		}
+		if slide.Region == nil {
+			return fmt.Errorf("slide %d: give the slide a region to frame", slot)
+		}
+		if title == "" {
+			return fmt.Errorf("slide %d: give the slide a short title", slot)
+		}
+		if err := slide.Region.validate(); err != nil {
+			return fmt.Errorf("slide %d: %w", slot, err)
+		}
+	}
+	return nil
+}
+
+func (region aiSlideRegion) validate() error {
+	for _, field := range []struct {
+		name  string
+		value float64
+	}{{"x", region.X}, {"y", region.Y}, {"width", region.Width}, {"height", region.Height}} {
+		if math.IsNaN(field.value) || math.IsInf(field.value, 0) || math.Abs(field.value) > 1e7 {
+			return fmt.Errorf("region %s must be a plain scene coordinate", field.name)
+		}
+	}
+	if region.Width <= 0 || region.Height <= 0 {
+		return errors.New("region width and height must be greater than zero")
+	}
+	return nil
 }
 
 func (a *App) applyCanvasOperationsForAI(boardID, arguments string) (string, error) {
