@@ -85,6 +85,12 @@ of its box with room around it for exactly that. Duration is the one number in t
 section; it is set in milliseconds, and Cut is simply zero. The transition belongs to the deck, so it is saved in the board file
 and syncs with it.
 
+Presenting can be corrected in place: **Edit** next to Exit (or ⌘E / Ctrl+E)
+drops out of the presentation onto the frame that is on screen, so a slide that
+looks a little off can be fixed without leaving, finding the row, and starting
+again. Saving or cancelling the frame returns to presenting that same slide, and
+Exit still restores the view the presentation started from.
+
 Each row in the panel has a frame button that opens the framing editor for that
 slide: the camera pulls back a little and a purple bounding box appears over the
 region the slide shows. Drag the box or its eight handles to reframe, then save

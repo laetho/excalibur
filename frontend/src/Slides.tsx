@@ -40,6 +40,12 @@ type FramingHandle = (typeof FRAMING_HANDLES)[number] | 'move'
 type Framing = { index: number; id: string; box: SlideRegion }
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 
+/** The frame-editing shortcut, spelled the way the platform spells it. */
+const EDIT_SHORTCUT =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+    ? '\u2318E'
+    : 'Ctrl+E'
+
 /** A framed value for the row summary: whole scene units, so the line stays short. */
 const formatCoord = (value: number) => (Number.isFinite(value) ? String(Math.round(value)) : '–')
 const formatZoom = (value: number) => (Number.isFinite(value) ? String(Math.round(value * 100) / 100) : '–')
@@ -162,6 +168,10 @@ export default function Slides({
   const rafRef = useRef(0)
   const restoreViewRef = useRef<Viewport | null>(null)
   const [framingIndex, setFramingIndex] = useState<number | null>(null)
+  /** A slide whose frame the presenter asked to edit, started once it is closed. */
+  const [pendingFrame, setPendingFrame] = useState<number | null>(null)
+  /** The slide to present again once an edit started from the presenter is done. */
+  const resumePresentRef = useRef<number | null>(null)
   const framingRef = useRef<Framing | null>(null)
   const overlayRef = useRef<HTMLDivElement | null>(null)
   const framingBoxRef = useRef<HTMLDivElement | null>(null)
@@ -345,31 +355,54 @@ export default function Slides({
     [getApi, presenting, stopAnimation],
   )
 
-  const enterPresent = useCallback(() => {
-    const api = getApi()
-    if (!api || slidesRef.current.length === 0) return
-    stopAnimation()
-    restoreViewRef.current = currentView(api)
-    setPresenting(true)
-    setCurrent(0)
-    currentRef.current = 0
-    onPresentRef.current(true)
-    const s = api.getAppState()
-    const anchor = slidesRef.current[0]
-    if (anchor) animateCamera(api, anchorToView(anchor, s.width, s.height), true, rafRef, transitionRef.current)
-  }, [getApi, stopAnimation])
+  const enterPresent = useCallback(
+    (from?: number) => {
+      const api = getApi()
+      if (!api || slidesRef.current.length === 0) return
+      stopAnimation()
+      // Resuming after a frame edit keeps the view the user was on before the
+      // presentation started, so Exit still lands them back there.
+      if (from === undefined) restoreViewRef.current = currentView(api)
+      const index = Math.min(Math.max(0, from ?? 0), slidesRef.current.length - 1)
+      setPresenting(true)
+      setCurrent(index)
+      currentRef.current = index
+      onPresentRef.current(true)
+      const s = api.getAppState()
+      const anchor = slidesRef.current[index]
+      if (anchor) animateCamera(api, anchorToView(anchor, s.width, s.height), true, rafRef, transitionRef.current)
+    },
+    [getApi, stopAnimation],
+  )
 
-  const exitPresent = useCallback(() => {
-    stopAnimation()
-    const api = getApi()
-    if (api) {
-      const restore = restoreViewRef.current
-      if (restore) setCamera(api, restore, false)
-      else setCamera(api, currentView(api), false)
-    }
-    setPresenting(false)
-    onPresentRef.current(false)
-  }, [getApi, stopAnimation])
+  const exitPresent = useCallback(
+    (restoreCamera = true) => {
+      stopAnimation()
+      const api = getApi()
+      if (api) {
+        const restore = restoreViewRef.current
+        // Leaving to edit a frame keeps the camera where it is; the framing editor
+        // pulls back from there, so restoring first would be a visible detour.
+        if (restoreCamera && restore) setCamera(api, restore, false)
+        else setCamera(api, currentView(api), false)
+      }
+      setPresenting(false)
+      onPresentRef.current(false)
+    },
+    [getApi, stopAnimation],
+  )
+
+  /**
+   * The slide on screen is framed slightly off, and it is easier to fix it from
+   * the presenter than to leave, find the row, and present again: drop out of the
+   * presentation onto that exact frame and reopen it when the edit is done.
+   */
+  const editCurrentFrame = useCallback(() => {
+    if (slidesRef.current.length === 0) return
+    resumePresentRef.current = currentRef.current
+    exitPresent(false)
+    setPendingFrame(currentRef.current)
+  }, [exitPresent])
 
   const startFraming = useCallback(
     (index: number) => {
@@ -391,31 +424,56 @@ export default function Slides({
     const framing = framingRef.current
     framingRef.current = null
     setFramingIndex(null)
-    if (!framing) return
+    const resume = resumePresentRef.current
+    resumePresentRef.current = null
     const api = getApi()
-    if (!api) return
+    if (!framing || !api) return
     const s = api.getAppState()
     // Look the slide up by id: the deck can be reordered, or rebuilt by Merlin,
     // while the box is open.
     const index = slidesRef.current.findIndex((slide) => slide.id === framing.id)
-    if (index < 0) return
+    if (index < 0) {
+      if (resume !== null) enterPresent(resume)
+      return
+    }
     const next = slidesRef.current.map((slide, slot) => (slot === index ? boxToAnchor(slide, framing.box, s.width, s.height) : slide))
     onChange(next)
+    // Back to presenting the slide that was just fixed, so the change is seen
+    // against the deck it belongs to.
+    if (resume !== null) {
+      enterPresent(resume)
+      return
+    }
     stopAnimation()
     animateCamera(api, anchorToView(next[index], visibleWidth(api), s.height), false, rafRef, transitionRef.current)
-  }, [getApi, onChange, stopAnimation, visibleWidth])
+  }, [enterPresent, getApi, onChange, stopAnimation, visibleWidth])
 
   const cancelFraming = useCallback(() => {
     const framing = framingRef.current
     framingRef.current = null
     setFramingIndex(null)
+    const resume = resumePresentRef.current
+    resumePresentRef.current = null
+    if (resume !== null) {
+      enterPresent(resume)
+      return
+    }
     const api = getApi()
     const anchor = framing ? slidesRef.current.find((slide) => slide.id === framing.id) : undefined
     if (!api || !anchor) return
     const s = api.getAppState()
     stopAnimation()
     animateCamera(api, anchorToView(anchor, visibleWidth(api), s.height), false, rafRef, transitionRef.current)
-  }, [getApi, stopAnimation, visibleWidth])
+  }, [enterPresent, getApi, stopAnimation, visibleWidth])
+
+  // The presenter has to be gone (and the panel, if it was open, back on screen)
+  // before the framing editor starts, or it would pull back to a box centred in
+  // the wrong area.
+  useEffect(() => {
+    if (pendingFrame === null) return
+    setPendingFrame(null)
+    startFraming(pendingFrame)
+  }, [pendingFrame, startFraming])
 
   /** The keyboard listener outlives renders, so it reaches the handlers through refs. */
   const confirmFramingRef = useRef(confirmFraming)
@@ -539,7 +597,7 @@ export default function Slides({
   // Enter saves the framing, Escape drops it - both from anywhere, so the user
   // never has to find the confirm button with the pointer still on a handle.
   useEffect(() => {
-    if (framingIndex === null) return
+    if (framingIndex === null || presenting) return
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Enter' && event.key !== 'Escape') return
       event.preventDefault()
@@ -549,7 +607,7 @@ export default function Slides({
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [framingIndex])
+  }, [framingIndex, presenting])
 
   // A deck rebuilt by Merlin can arrive under an open editor, so drop a box whose
   // slide is gone.
@@ -589,6 +647,9 @@ export default function Slides({
       if (event.key === 'Escape') {
         event.preventDefault()
         exitPresent()
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'e') {
+        event.preventDefault()
+        editCurrentFrame()
       } else if (event.key === 'ArrowRight' || event.key === 'ArrowDown' || event.key === ' ') {
         event.preventDefault()
         goTo(Math.min(currentRef.current + 1, slidesRef.current.length - 1))
@@ -599,7 +660,7 @@ export default function Slides({
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [presenting, exitPresent, goTo])
+  }, [presenting, exitPresent, goTo, editCurrentFrame])
 
   const hasSlides = slides.length > 0
 
@@ -636,6 +697,8 @@ export default function Slides({
                 type="button"
                 className="slides-close"
                 onClick={() => {
+                  // Closing the panel is a way out, not a way back to presenting.
+                  resumePresentRef.current = null
                   cancelFraming()
                   setOpen(false)
                 }}
@@ -650,7 +713,7 @@ export default function Slides({
                 <PlusIcon />
                 <span>Capture view</span>
               </button>
-              <button type="button" className="slides-action" onClick={enterPresent} disabled={!hasSlides}>
+              <button type="button" className="slides-action" onClick={() => enterPresent()} disabled={!hasSlides}>
                 <PlayIcon />
                 <span>Present</span>
               </button>
@@ -881,7 +944,11 @@ export default function Slides({
             <button type="button" className="slides-nav" onClick={() => goTo(currentRef.current + 1)} disabled={current >= slides.length - 1} aria-label="Next slide">
               <ArrowUpIcon style={{ transform: 'rotate(90deg)' }} />
             </button>
-            <button type="button" className="slides-exit" onClick={exitPresent}>
+            <button type="button" className="slides-edit" onClick={editCurrentFrame} title={`Adjust this slide's frame (${EDIT_SHORTCUT})`}>
+              <FrameIcon />
+              <span>Edit</span>
+            </button>
+            <button type="button" className="slides-exit" onClick={() => exitPresent()}>
               <StopIcon />
               <span>Exit</span>
             </button>

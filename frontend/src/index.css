@@ -3946,6 +3946,7 @@ body:has(.default-sidebar) .slides-toggle {
 }
 
 .slides-nav,
+.slides-edit,
 .slides-exit {
   display: flex;
   align-items: center;
@@ -3964,15 +3965,25 @@ body:has(.default-sidebar) .slides-toggle {
 }
 
 .slides-nav svg,
+.slides-edit svg,
 .slides-exit svg {
   width: 18px;
   height: 18px;
 }
 
 .slides-nav:hover:not(:disabled),
+.slides-edit:hover,
 .slides-exit:hover {
   background: var(--accent);
   color: var(--accent-text);
+}
+
+/* Editing a frame is the secondary of the two exits, so it stays quiet until
+   hovered rather than competing with Exit. */
+.slides-edit {
+  border-style: dashed;
+  border-color: var(--frame-purple);
+  color: var(--frame-purple);
 }
 
 .slides-nav:disabled {
