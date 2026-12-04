@@ -3382,6 +3382,7 @@ body:has(.default-sidebar) .slides-toggle {
 
 .slides-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--divider);
@@ -3416,6 +3417,18 @@ body:has(.default-sidebar) .slides-toggle {
 
 .slides-action.primary:hover {
   background: var(--accent-strong);
+}
+
+/* Merlin builds the whole deck, so it gets its own row under the two view actions. */
+.slides-action.deck {
+  flex: 1 1 100%;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.slides-action.deck:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-text);
 }
 
 .slides-action:disabled {

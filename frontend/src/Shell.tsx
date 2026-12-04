@@ -237,7 +237,21 @@ export default function Shell() {
   const [newBucketFor, setNewBucketFor] = useState<SourceInfo | null>(null)
   const [removingServer, setRemovingServer] = useState<SourceInfo | null>(null)
   const [aiOpen, setAIOpen] = useState(false)
-  const closeAI = useCallback(() => setAIOpen(false), [])
+  /**
+   * A request the Slides panel queued for Merlin. It lives here because the
+   * panel is only mounted while Merlin is open, so opening it and handing the
+   * prompt over has to happen in the same step.
+   */
+  const [pendingMerlinRequest, setPendingMerlinRequest] = useState<string | null>(null)
+  const closeAI = useCallback(() => {
+    setAIOpen(false)
+    // A queued deck must not fire the next time the panel is opened.
+    setPendingMerlinRequest(null)
+  }, [])
+  const askMerlinForDeck = useCallback(() => {
+    setAIOpen(true)
+    setPendingMerlinRequest(MERLIN_DECK_PROMPT)
+  }, [])
   /** Whether the Morgan le Fayl file manager panel is open over the canvas. */
   const [fileManagerOpen, setFileManagerOpen] = useState(false)
 
@@ -754,6 +768,7 @@ export default function Shell() {
               collaborationAvatarOnly={snapshot.collaborationAvatarOnly}
               onSyncStatusHidden={setSidebarSyncStatus}
               onPresentingChange={handlePresentingChange}
+              onGenerateDeck={snapshot.ai.enabled ? askMerlinForDeck : undefined}
               boardId={snapshot.selection}
               collab={collab}
             />
@@ -780,6 +795,8 @@ export default function Shell() {
                 model={snapshot.ai.model}
                 boardId={openBoard.id}
                 boardName={openBoard.name}
+                request={pendingMerlinRequest}
+                onRequestConsumed={() => setPendingMerlinRequest(null)}
                 onClose={closeAI}
               />
             )}
@@ -1371,12 +1388,17 @@ function MerlinPanel({
   model,
   boardId,
   boardName,
+  request,
+  onRequestConsumed,
   onClose,
 }: {
   baseUrl: string
   model: string
   boardId: string
   boardName: string
+  /** A prompt queued by the host (the Slides panel) that runs as soon as a model is ready. */
+  request?: string | null
+  onRequestConsumed?: () => void
   onClose: () => void
 }) {
   const [messages, setMessages] = useState<AIChatMessage[]>([])
@@ -1471,6 +1493,21 @@ function MerlinPanel({
   const send = () => {
     if (submit(draft)) setDraft('')
   }
+
+  // Run a prompt the host queued (the Slides panel's "Generate with Merlin"), as
+  // soon as a model is ready to send it with. Clearing the prompt resets the
+  // guard, so pressing the button again queues another deck.
+  const consumedRequestRef = useRef(false)
+  useEffect(() => {
+    if (!request) {
+      consumedRequestRef.current = false
+      return
+    }
+    if (consumedRequestRef.current || !ready) return
+    consumedRequestRef.current = true
+    submit(request)
+    onRequestConsumed?.()
+  }, [request, ready, onRequestConsumed])
 
   useEffect(() => {
     if (busy || queue.length === 0) return
@@ -1669,6 +1706,13 @@ const MERLIN_SUGGESTIONS = [
   'Tidy up the layout',
   'Suggest what’s missing',
 ]
+
+/**
+ * What the Slides panel's "Generate with Merlin" button sends. The procedure -
+ * read once, group by idea, apply one deck, keep slides that already fit - lives
+ * in Merlin's system prompt, so the button and a typed request behave the same.
+ */
+const MERLIN_DECK_PROMPT = 'Generate a presentation from this board.'
 
 /** The "Merlin" byline above each assistant message, with optional actions on the right. */
 function MerlinMessageHead({ children }: { children?: React.ReactNode }) {

@@ -237,7 +237,14 @@ func TestCanvasContextDocumentReportsDeckAndBounds(t *testing.T) {
 }
 
 func TestAISlideDeckValidation(t *testing.T) {
-	existing := map[string]string{"s1": "Intro", "s2": "Detail"}
+	board := deckBoard{
+		slides: map[string]string{"s1": "Intro", "s2": "Detail"},
+		regions: map[string]aiSlideRegion{
+			"box":    {X: 100, Y: 100, Width: 400, Height: 300},
+			"label":  {X: 150, Y: 200, Width: 100, Height: 40},
+			"doodle": {X: 0, Y: 0, Width: 0, Height: 0},
+		},
+	}
 	region := &aiSlideRegion{X: 0, Y: 0, Width: 400, Height: 300}
 	deck := func(slides ...aiSlideSpec) aiSlideDeck {
 		return aiSlideDeck{ExpectedFilename: "Board.excalidraw", Slides: slides}
@@ -245,9 +252,10 @@ func TestAISlideDeckValidation(t *testing.T) {
 
 	if err := deck(
 		aiSlideSpec{Name: "Overview", Region: region},
+		aiSlideSpec{Name: "Group", ElementIDs: []string{"box", "label"}},
 		aiSlideSpec{ID: "s1"},
 		aiSlideSpec{ID: "s2", Name: "Detail (renamed)"},
-	).validate(existing); err != nil {
+	).validate(board); err != nil {
 		t.Fatalf("valid deck rejected: %v", err)
 	}
 
@@ -255,18 +263,21 @@ func TestAISlideDeckValidation(t *testing.T) {
 		deck aiSlideDeck
 		want string
 	}{
-		"missing filename":  {aiSlideDeck{Slides: []aiSlideSpec{{Name: "A", Region: region}}}, "expectedFilename is required"},
-		"empty deck":        {deck(), "provide between 1 and"},
-		"unknown id":        {deck(aiSlideSpec{ID: "nope"}), `no slide with id "nope"`},
-		"id and region":     {deck(aiSlideSpec{ID: "s1", Region: region}), "must not send a region"},
-		"duplicate id":      {deck(aiSlideSpec{ID: "s1"}, aiSlideSpec{ID: "s1"}), "appears twice"},
-		"missing region":    {deck(aiSlideSpec{Name: "A"}), "give the slide a region"},
-		"untitled":          {deck(aiSlideSpec{Region: region}), "give the slide a short title"},
-		"zero width":        {deck(aiSlideSpec{Name: "A", Region: &aiSlideRegion{Width: 0, Height: 10}}), "greater than zero"},
-		"absurd coordinate": {deck(aiSlideSpec{Name: "A", Region: &aiSlideRegion{X: 1e9, Width: 10, Height: 10}}), "plain scene coordinate"},
+		"missing filename":    {aiSlideDeck{Slides: []aiSlideSpec{{Name: "A", Region: region}}}, "expectedFilename is required"},
+		"empty deck":          {deck(), "provide between 1 and"},
+		"unknown slide id":    {deck(aiSlideSpec{ID: "nope"}), `no slide with id "nope"`},
+		"id and region":       {deck(aiSlideSpec{ID: "s1", Region: region}), "must not send a region"},
+		"id and elements":     {deck(aiSlideSpec{ID: "s1", ElementIDs: []string{"box"}}), "must not send a region"},
+		"duplicate id":        {deck(aiSlideSpec{ID: "s1"}, aiSlideSpec{ID: "s1"}), "appears twice"},
+		"no framing":          {deck(aiSlideSpec{Name: "A"}), "give the slide the elementIds"},
+		"elements and region": {deck(aiSlideSpec{Name: "A", Region: region, ElementIDs: []string{"box"}}), "not both"},
+		"unknown element":     {deck(aiSlideSpec{Name: "A", ElementIDs: []string{"ghost"}}), `no element with id "ghost"`},
+		"untitled":            {deck(aiSlideSpec{Region: region}), "give the slide a short title"},
+		"zero width":          {deck(aiSlideSpec{Name: "A", Region: &aiSlideRegion{Width: 0, Height: 10}}), "greater than zero"},
+		"absurd coordinate":   {deck(aiSlideSpec{Name: "A", Region: &aiSlideRegion{X: 1e9, Width: 10, Height: 10}}), "plain scene coordinate"},
 	}
 	for name, test := range cases {
-		err := test.deck.validate(existing)
+		err := test.deck.validate(board)
 		if err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: error = %v, want one mentioning %q", name, err, test.want)
 		}
@@ -276,8 +287,59 @@ func TestAISlideDeckValidation(t *testing.T) {
 	for index := range tooMany {
 		tooMany[index] = aiSlideSpec{Name: "A", Region: region}
 	}
-	if err := deck(tooMany...).validate(existing); err == nil || !strings.Contains(err.Error(), "provide between") {
+	if err := deck(tooMany...).validate(board); err == nil || !strings.Contains(err.Error(), "provide between") {
 		t.Errorf("oversized deck error = %v", err)
+	}
+}
+
+func TestAISlideDeckResolvesElementGroups(t *testing.T) {
+	board := deckBoard{
+		slides: map[string]string{},
+		regions: map[string]aiSlideRegion{
+			"box":   {X: 100, Y: 200, Width: 400, Height: 300},
+			"label": {X: 700, Y: 100, Width: 200, Height: 50},
+			"dot":   {X: 5000, Y: 5000, Width: 0, Height: 0},
+		},
+	}
+
+	// Two elements far apart frame their union, padded on every side.
+	deck := aiSlideDeck{ExpectedFilename: "Board.excalidraw", Slides: []aiSlideSpec{
+		{Name: "Group", ElementIDs: []string{"box", "label"}},
+	}}
+	deck.resolve(board)
+	region := deck.Slides[0].Region
+	if region == nil || deck.Slides[0].ElementIDs != nil {
+		t.Fatalf("slide = %#v, want a resolved region and no element ids", deck.Slides[0])
+	}
+	// Union of box and label: x 100..900, y 100..500. The short side is widened to
+	// the minimum span, so the framed height is the span, not the union height.
+	pad := float64(canvasSlidePadding)
+	wantWidth := float64(800) + 2*pad
+	wantHeight := float64(canvasSlideMinSpan) + 2*pad
+	wantX := 500 - wantWidth/2
+	wantY := 300 - wantHeight/2
+	if region.X != wantX || region.Y != wantY || region.Width != wantWidth || region.Height != wantHeight {
+		t.Errorf("region = %#v, want x=%v y=%v width=%v height=%v", *region, wantX, wantY, wantWidth, wantHeight)
+	}
+
+	// A zero-sized element still gets a frame wide enough to read.
+	dot := aiSlideDeck{ExpectedFilename: "Board.excalidraw", Slides: []aiSlideSpec{
+		{Name: "Dot", ElementIDs: []string{"dot"}},
+	}}
+	dot.resolve(board)
+	got := dot.Slides[0].Region
+	if got == nil || got.Width < float64(canvasSlideMinSpan) || got.Height < float64(canvasSlideMinSpan) {
+		t.Fatalf("dot region = %#v, want at least %v in each direction", got, canvasSlideMinSpan)
+	}
+	if center := got.X + got.Width/2; center != 5000 {
+		t.Errorf("dot region centre = %v, want 5000", center)
+	}
+
+	// A kept slide is untouched.
+	kept := aiSlideDeck{ExpectedFilename: "Board.excalidraw", Slides: []aiSlideSpec{{ID: "s1", Name: "Intro"}}}
+	kept.resolve(deckBoard{slides: map[string]string{"s1": "Intro"}, regions: nil})
+	if kept.Slides[0].Region != nil {
+		t.Errorf("kept slide grew a region: %#v", kept.Slides[0])
 	}
 }
 
@@ -291,6 +353,18 @@ func TestParseAISlideDeckRejectsUnknownFields(t *testing.T) {
 	}
 	if len(deck.Slides) != 1 || deck.Slides[0].Region == nil || deck.Slides[0].Region.Width != 10 {
 		t.Fatalf("deck = %#v", deck)
+	}
+}
+
+func TestPresentationIntentOverridesEditIntent(t *testing.T) {
+	// The Slides panel sends this exact prompt, and "Generate" also matches the
+	// canvas-edit vocabulary; a deck request must not demand an element edit.
+	const deckPrompt = "Generate a presentation from this board."
+	if !presentationIntent(deckPrompt) {
+		t.Fatal("deck prompt was not recognised as a presentation request")
+	}
+	if !canvasEditIntent(deckPrompt) {
+		t.Fatal("deck prompt no longer matches the edit vocabulary; revisit the override")
 	}
 }
 

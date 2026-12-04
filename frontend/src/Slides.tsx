@@ -3,7 +3,7 @@ import type { AppState } from '@excalidraw/excalidraw/types'
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Viewport } from './backend'
-import { ArrowUpIcon, CloseIcon, EyeIcon, PlayIcon, PlusIcon, SlidesIcon, StopIcon } from './icons'
+import { ArrowUpIcon, CloseIcon, EyeIcon, PlayIcon, PlusIcon, SlidesIcon, SparklesIcon, StopIcon } from './icons'
 import { anchorToView, viewToAnchor, viewId, type SlideAnchor } from './slideUtils'
 
 const ANIMATE_MS = 380
@@ -61,11 +61,13 @@ type SlidesProps = {
   /** Bumped by the host when Merlin builds a deck, which opens the panel. */
   openRequest?: number
   onChange: (slides: SlideAnchor[]) => void
+  /** Asks the host to build a deck with Merlin; absent when Merlin is disabled. */
+  onGenerate?: () => void
   getApi: () => ExcalidrawImperativeAPI | null
   onPresentingChange: (presenting: boolean) => void
 }
 
-export default function Slides({ boardName, slides, openRequest = 0, onChange, getApi, onPresentingChange }: SlidesProps) {
+export default function Slides({ boardName, slides, openRequest = 0, onChange, onGenerate, getApi, onPresentingChange }: SlidesProps) {
   const [open, setOpen] = useState(false)
   const [presenting, setPresenting] = useState(false)
   const [current, setCurrent] = useState(0)
@@ -291,6 +293,18 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, g
                 <PlayIcon />
                 <span>Present</span>
               </button>
+              {onGenerate && (
+                <button
+                  type="button"
+                  className="slides-action deck"
+                  onClick={onGenerate}
+                  disabled={!getApi()}
+                  title="Ask Merlin to build a deck from this board"
+                >
+                  <SparklesIcon />
+                  <span>Generate with Merlin</span>
+                </button>
+              )}
             </div>
 
             {hasSlides ? (

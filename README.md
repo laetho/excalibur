@@ -74,19 +74,27 @@ inspect/edit cycles for larger requests, with a bounded tool budget and a final
 tool-free summary turn to prevent runaway loops. The panel keeps chat local to
 the current app session.
 
-Merlin can also build the board's slide deck. A deck is the complete list of
-slides in presentation order: a new slide frames a scene-space region, and the
-presenter centres and zooms to fit it, so the model never has to guess a zoom
-level or divide by the viewport size. An existing slide is kept by the id the
-read tool reports, which is how a deck gets reordered or renamed without
-resending coordinates. The backend validates the deck (ids that exist on the
-board, one entry per slide, at most 60 slides) and emits it to the canvas, which
-turns regions into camera anchors with its live viewport size and saves them
-through the normal board path, so decks travel inside the file and sync to
-collaborators like any other scene data. `get_canvas_file` reports the current
-deck plus `bounds`, the rectangle around the whole board, which is what an
-overview slide frames. A deck Merlin builds opens the Slides panel and raises a
-toast, so pressing Present is the only step left.
+Merlin can also build the board's slide deck, from the Slides panel's
+**Generate with Merlin** button (hidden while Merlin is disabled in Settings) or
+from a typed request. Both run the same procedure: read the board once, group
+the elements into the ideas the audience should see in reading order, then call
+`apply_slides` once with the whole deck in presentation order. The button keeps
+slides an existing deck already has when they belong in the new one, so a
+hand-captured deck is never dropped silently.
+
+A new slide names the elements it shows (`elementIds`) and the presenter frames
+their combined, padded bounding box, so framing needs no coordinates and the
+model never divides by the viewport size; the padding also keeps a lone label
+from being zoomed until it fills the screen. `region` remains for the whole-board
+overview, taken from `bounds`, and for empty areas of the board. An existing
+slide is kept by the id the read tool reports, which is how a deck gets
+reordered or renamed without reframing it. The backend validates the deck (ids
+that exist on the board, one framing per new slide, one entry per kept slide, at
+most 60 slides) and emits it to the canvas, which turns regions into camera
+anchors with its live viewport size and saves them through the normal board
+path, so decks travel inside the file and sync to collaborators like any other
+scene data. A deck Merlin builds opens the Slides panel and raises a toast, so
+pressing Present is the only step left.
 
 The read tool returns a compacted view of the board, not the file bytes. Image
 payloads in the `files` map are reduced to their id, mime type, and size, and

@@ -30,6 +30,10 @@ const (
 	// instead of a slide per element.
 	maxAISlides       = 60
 	maxSlideArguments = 64 << 10
+	// canvasSlidePadding is the breathing room around the elements a slide frames,
+	// and canvasSlideMinSpan keeps a single label from filling the viewport.
+	canvasSlidePadding = 40
+	canvasSlideMinSpan = 500
 	// maxDiagramOperations caps one diagram so a large request becomes a
 	// high-level view instead of a wall of boxes.
 	maxDiagramOperations  = 24
@@ -303,7 +307,7 @@ var slidesToolDefinition = map[string]any{
 	"type": "function",
 	"function": map[string]any{
 		"name":        slidesToolName,
-		"description": "Replace the open board's slide deck, which the Slides presenter walks through. Call get_canvas_file first: its slides array is the current deck and its bounds is the whole board. Each slide either frames a scene-space region as a new slide, or keeps an existing slide by id (optionally renamed). The array becomes the complete deck, in presentation order.",
+		"description": "Replace the open board's slide deck, which the Slides presenter walks through. Call get_canvas_file first: its slides array is the current deck and its bounds is the whole board. A new slide names the elements it shows (elementIds) or frames a scene-space region, and an existing slide is kept by id (optionally renamed). The array becomes the complete deck, in presentation order.",
 		"parameters": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -317,9 +321,16 @@ var slidesToolDefinition = map[string]any{
 						"properties": map[string]any{
 							"id":   map[string]any{"type": "string", "description": "An existing slide id from get_canvas_file. Keeps that slide's framing; use it to reorder or rename slides you already have."},
 							"name": map[string]any{"type": "string", "description": "Short slide title shown in the presenter. Required for a new slide."},
+							"elementIds": map[string]any{
+								"type":        "array",
+								"minItems":    1,
+								"maxItems":    maxCanvasOperations,
+								"items":       map[string]any{"type": "string"},
+								"description": "Ids of the elements that make up this slide. The presenter frames their combined bounding box, so grouping the shapes and labels of one idea is enough and no coordinates are needed. This is the normal way to frame a new slide.",
+							},
 							"region": map[string]any{
 								"type":        "object",
-								"description": "Scene-space rectangle the slide should show, usually a frame or a group of elements. The presenter centres and zooms so this region fills the viewport.",
+								"description": "Scene-space rectangle the slide should show. Use it for the whole-board overview from `bounds`, or for an empty area; otherwise frame the slide with elementIds.",
 								"properties": map[string]any{
 									"x":      map[string]any{"type": "number", "description": "Left edge in absolute scene coordinates."},
 									"y":      map[string]any{"type": "number", "description": "Top edge in absolute scene coordinates."},
@@ -348,11 +359,21 @@ type aiSlideRegion struct {
 	Height float64 `json:"height"`
 }
 
-// aiSlideSpec is one deck entry: a new framed region, or an existing slide.
+// aiSlideSpec is one deck entry: a new slide framed by elements or by a region,
+// or an existing slide kept by id.
 type aiSlideSpec struct {
-	ID     string         `json:"id,omitempty"`
-	Name   string         `json:"name,omitempty"`
-	Region *aiSlideRegion `json:"region,omitempty"`
+	ID         string         `json:"id,omitempty"`
+	Name       string         `json:"name,omitempty"`
+	ElementIDs []string       `json:"elementIds,omitempty"`
+	Region     *aiSlideRegion `json:"region,omitempty"`
+}
+
+// deckBoard is what a deck is checked against: the board's stored slides and the
+// scene rectangle of every element, so a slide can name elements instead of
+// coordinates.
+type deckBoard struct {
+	slides  map[string]string
+	regions map[string]aiSlideRegion
 }
 
 type aiSlideDeck struct {
@@ -540,7 +561,14 @@ You can modify the drawing with apply_canvas_operations, which exposes the full 
 
 Diagrams: when the user asks for a diagram, pick the fitting form - flowchart for processes, relationship map for dependencies, mind map for concept hierarchies, architecture map for system design, swimlane for cross-actor processes, and class, ER, or sequence diagrams built from boxes, labels, and arrows. Budgets are hard limits on the whole diagram, labels and arrows included: at most 8 shapes in one diagram (6 boxes for class, ER, architecture, and relationship diagrams, 4 lifelines for a sequence diagram, 3-10 steps for a flowchart, 4-6 branches for a mind map). The canvas tool rejects a diagram larger than that, so count before you send. When the request needs more than the budget - for example fifteen classes - draw the most important subset and list the rest as text in your reply; do not ask a follow-up question first. Lay boxes out on a grid with 200-300 unit horizontal and 100-150 unit vertical gaps (columns = ceil(sqrt(count))), or radially around the central topic for mind maps. Use strokeColor #1e1e1e with fills #a5d8ff for primary, #b2f2bb for secondary, #ffd43b for the focus element, and #ffc9c9 for warnings. Bind label text to its container and use fontFamily 5 with fontSize 20. Place new diagrams clear of existing content so the current drawing stays intact.
 
-Presentations: the board can carry a slide deck that the Slides presenter walks through, and get_canvas_file reports it as slides (ids, titles, camera anchors) plus bounds, the rectangle that holds the whole board. apply_slides replaces the deck. A slide either frames a scene region for a new slide with a short title, or keeps an existing slide by its id, which is how you reorder or rename a deck the board already has. Build the deck the audience should see: prefer frames on the board, otherwise group elements by proximity and by headings, follow reading order (top to bottom, left to right), one idea per slide, and open with an overview framed on bounds when the board is large. A region should hug the shapes and labels of its idea rather than a wide margin of empty space. Never send coordinates for a slide you are only keeping, and never describe a deck in prose instead of calling apply_slides.
+Presentations: the board can carry a slide deck that the Slides presenter walks through. get_canvas_file reports it as slides (ids, titles, camera anchors) plus bounds, the rectangle that holds the whole board; apply_slides replaces the deck.
+
+Deck procedure, which you follow every time a turn asks for a presentation (including when the request comes from the Slides panel's Generate with Merlin button):
+1. Call get_canvas_file once.
+2. Group the elements into the ideas the audience should see, in reading order (top to bottom, left to right), one idea per slide, and give every slide a short title.
+3. Call apply_slides once with the whole deck. Frame each new slide with the ids of the elements that carry its idea (elementIds); the presenter fits their bounding box, so you never need coordinates. Use region only for the opening overview (bounds) or for an empty area of the board.
+4. Reply with one or two sentences about the deck you built: no coordinates, no ids, no slide-by-slide script.
+Aim for 6-12 slides, and never more than 60. When the board already has a deck, keep the slides that belong in the new one by id instead of dropping them, and keep each kept slide's framing rather than reframing it. Do not edit elements, do not call apply_slides twice with the same deck, and do not ask a clarifying question: pick the deck you would present.
 
 Style: the chat is a narrow side panel, so never send prose walls.
 - After a canvas edit: a short summary only - at most three bullets or two sentences saying what changed and anything the user must decide.
@@ -601,9 +629,12 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 	presentationRequested := false
 	for index := len(history) - 1; index >= 0; index-- {
 		if history[index].Role == "user" {
-			editRequested = canvasEditIntent(history[index].Content)
-			diagramRequested = diagramIntent(history[index].Content)
 			presentationRequested = presentationIntent(history[index].Content)
+			// "Generate a presentation" reads as an edit to canvasEditIntent, but the
+			// deck is the deliverable: forcing an element edit first would fail the
+			// turn for a request that never asked for one.
+			editRequested = canvasEditIntent(history[index].Content) && !presentationRequested
+			diagramRequested = diagramIntent(history[index].Content)
 			break
 		}
 	}
@@ -1396,22 +1427,42 @@ func slidesFromScene(scene map[string]any) []map[string]any {
 	return slides
 }
 
-// canvasSlideIDs maps the board's stored slide ids to their titles so a deck can
-// refer to slides it keeps.
-func canvasSlideIDs(data []byte) map[string]string {
+// canvasDeckBoard reads what a deck is checked and resolved against: the board's
+// stored slides and the scene rectangle of every element, so a slide can name the
+// elements it shows instead of computing coordinates.
+func canvasDeckBoard(data []byte) deckBoard {
+	board := deckBoard{slides: make(map[string]string, 8), regions: make(map[string]aiSlideRegion, 64)}
 	var scene map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	if err := decoder.Decode(&scene); err != nil {
-		return nil
+		return board
 	}
-	ids := make(map[string]string, 8)
 	for _, slide := range slidesFromScene(scene) {
 		id, _ := slide["id"].(string)
 		name, _ := slide["name"].(string)
-		ids[id] = name
+		board.slides[id] = name
 	}
-	return ids
+	elements, _ := scene["elements"].([]any)
+	for _, raw := range elements {
+		element, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if deleted, _ := element["isDeleted"].(bool); deleted {
+			continue
+		}
+		id, _ := element["id"].(string)
+		x, hasX := jsonFloat(element["x"])
+		y, hasY := jsonFloat(element["y"])
+		if id == "" || !hasX || !hasY {
+			continue
+		}
+		width, _ := jsonFloat(element["width"])
+		height, _ := jsonFloat(element["height"])
+		board.regions[id] = aiSlideRegion{X: x, Y: y, Width: width, Height: height}
+	}
+	return board
 }
 
 // canvasElementBounds is the scene rectangle that holds every element, which is
@@ -1558,9 +1609,11 @@ func (a *App) applySlidesForAI(boardID, arguments string) (string, error) {
 	if deck.ExpectedFilename != name {
 		return "", errors.New("the open canvas changed; call get_canvas_file again before building slides")
 	}
-	if err := deck.validate(canvasSlideIDs(data)); err != nil {
+	board := canvasDeckBoard(data)
+	if err := deck.validate(board); err != nil {
 		return "", err
 	}
+	deck.resolve(board)
 	a.emit("canvas:ai-slides", map[string]any{"boardId": boardID, "slides": deck.Slides})
 	encoded, err := json.Marshal(map[string]any{
 		"ok":     true,
@@ -1582,9 +1635,10 @@ func parseAISlideDeck(arguments string) (aiSlideDeck, error) {
 	return deck, nil
 }
 
-// validate checks one deck against the slides the board already stores. A deck is
-// a full replacement, so an existing slide has to be kept by id.
-func (deck aiSlideDeck) validate(existing map[string]string) error {
+// validate checks one deck against the board it targets. A deck is a full
+// replacement, so an existing slide has to be kept by id, while a new slide names
+// the elements that make it up or the region it frames.
+func (deck aiSlideDeck) validate(board deckBoard) error {
 	if strings.TrimSpace(deck.ExpectedFilename) == "" {
 		return errors.New("expectedFilename is required; pass the filename returned by get_canvas_file")
 	}
@@ -1599,11 +1653,11 @@ func (deck aiSlideDeck) validate(existing map[string]string) error {
 			return fmt.Errorf("slide %d: keep the title under 80 characters", slot)
 		}
 		if id := strings.TrimSpace(slide.ID); id != "" {
-			if slide.Region != nil {
-				return fmt.Errorf("slide %d: %q keeps an existing slide, so it must not send a region; frame a new slide without an id", slot, id)
+			if slide.Region != nil || len(slide.ElementIDs) > 0 {
+				return fmt.Errorf("slide %d: %q keeps an existing slide, so it must not send a region or elementIds; frame a new slide without an id", slot, id)
 			}
-			if _, ok := existing[id]; !ok {
-				return fmt.Errorf("slide %d: no slide with id %q on this board; use an id returned by get_canvas_file, or frame a new region", slot, id)
+			if _, ok := board.slides[id]; !ok {
+				return fmt.Errorf("slide %d: no slide with id %q on this board; use an id returned by get_canvas_file, or frame a new slide", slot, id)
 			}
 			if _, duplicate := used[id]; duplicate {
 				return fmt.Errorf("slide %d: slide %q appears twice in the deck", slot, id)
@@ -1611,17 +1665,73 @@ func (deck aiSlideDeck) validate(existing map[string]string) error {
 			used[id] = struct{}{}
 			continue
 		}
-		if slide.Region == nil {
-			return fmt.Errorf("slide %d: give the slide a region to frame", slot)
-		}
 		if title == "" {
 			return fmt.Errorf("slide %d: give the slide a short title", slot)
 		}
-		if err := slide.Region.validate(); err != nil {
-			return fmt.Errorf("slide %d: %w", slot, err)
+		switch {
+		case slide.Region != nil && len(slide.ElementIDs) > 0:
+			return fmt.Errorf("slide %d: frame the slide with elementIds or with region, not both", slot)
+		case slide.Region == nil && len(slide.ElementIDs) == 0:
+			return fmt.Errorf("slide %d: give the slide the elementIds it should show, or a region", slot)
+		case slide.Region != nil:
+			if err := slide.Region.validate(); err != nil {
+				return fmt.Errorf("slide %d: %w", slot, err)
+			}
+		default:
+			if len(slide.ElementIDs) > maxCanvasOperations {
+				return fmt.Errorf("slide %d: frame at most %d elements per slide", slot, maxCanvasOperations)
+			}
+			for _, id := range slide.ElementIDs {
+				if _, ok := board.regions[strings.TrimSpace(id)]; !ok {
+					return fmt.Errorf("slide %d: no element with id %q on this board; use ids returned by get_canvas_file", slot, id)
+				}
+			}
 		}
 	}
 	return nil
+}
+
+// resolve turns a slide's element ids into the region the presenter frames. The
+// union is padded so labels and arrowheads are not clipped at the viewport edge.
+func (deck *aiSlideDeck) resolve(board deckBoard) {
+	for index := range deck.Slides {
+		slide := &deck.Slides[index]
+		if len(slide.ElementIDs) == 0 {
+			continue
+		}
+		framed := aiSlideRegion{}
+		started := false
+		for _, id := range slide.ElementIDs {
+			rect := board.regions[strings.TrimSpace(id)]
+			if !started {
+				framed = rect
+				started = true
+				continue
+			}
+			framed = unionCanvasRegions(framed, rect)
+		}
+		padded := padCanvasRegion(framed, canvasSlidePadding)
+		slide.Region = &padded
+		slide.ElementIDs = nil
+	}
+}
+
+func unionCanvasRegions(left, right aiSlideRegion) aiSlideRegion {
+	minX := math.Min(left.X, right.X)
+	minY := math.Min(left.Y, right.Y)
+	maxX := math.Max(left.X+left.Width, right.X+right.Width)
+	maxY := math.Max(left.Y+left.Height, right.Y+right.Height)
+	return aiSlideRegion{X: minX, Y: minY, Width: maxX - minX, Height: maxY - minY}
+}
+
+// padCanvasRegion adds breathing room around a framed group and keeps a lone label
+// from being zoomed until it fills the screen.
+func padCanvasRegion(region aiSlideRegion, pad float64) aiSlideRegion {
+	width := math.Max(region.Width, canvasSlideMinSpan) + 2*pad
+	height := math.Max(region.Height, canvasSlideMinSpan) + 2*pad
+	centerX := region.X + region.Width/2
+	centerY := region.Y + region.Height/2
+	return aiSlideRegion{X: centerX - width/2, Y: centerY - height/2, Width: width, Height: height}
 }
 
 func (region aiSlideRegion) validate() error {

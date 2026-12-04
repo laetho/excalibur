@@ -410,6 +410,7 @@ export default function Canvas({
   collaborationAvatarOnly = false,
   onSyncStatusHidden,
   onPresentingChange,
+  onGenerateDeck,
 }: {
   canvasAppearance: CanvasAppearance
   showEmptyPlaceholder?: boolean
@@ -432,6 +433,8 @@ export default function Canvas({
   onSyncStatusHidden?: (status: SyncStatus | null) => void
   /** Called as the Slides presenter is entered/exited, so the host can adjust the chrome (e.g. collapse the sidebar). */
   onPresentingChange?: (presenting: boolean) => void
+  /** Asks the host to open Merlin and build a deck; absent when Merlin is disabled. */
+  onGenerateDeck?: () => void
 }) {
   const [board, setBoard] = useState<OpenBoard | null>(null)
   const [collabRestart, setCollabRestart] = useState(0)
@@ -2518,6 +2521,7 @@ export default function Canvas({
         slides={slides}
         openRequest={slidesOpenRequest}
         onChange={markSlidesChanged}
+        onGenerate={onGenerateDeck}
         getApi={getApi}
         onPresentingChange={(presenting) => {
           presentingRef.current = presenting
