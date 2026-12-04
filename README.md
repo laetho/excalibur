@@ -63,15 +63,28 @@ expandable panel beside the canvas, so the panel never covers the drawing. The
 URL may be a server root, a `/v1` base URL, or the full `/chat/completions`
 endpoint. API keys are optional.
 
-The chat harness advertises `get_canvas_file` for reading the current complete
-`.excalidraw` JSON (including embedded files) and `apply_canvas_operations` for
-granular add/update/delete element edits. The model must inspect the current
+The chat harness advertises `get_canvas_file` for reading the current
+`.excalidraw` JSON and `apply_canvas_operations` for granular
+add/update/delete element edits. The model must inspect the current
 file first; edits are validated, limited to 100 operations, rejected if the
 user switches canvases, and applied through Excalidraw's normal undo, save, and
 collaboration paths. Canvas data is sent only when the model calls the read
 tool. The harness supports iterative inspect/edit cycles for larger requests,
 with a bounded tool budget and a final tool-free summary turn to prevent runaway
 loops. The panel keeps chat local to the current app session.
+
+The read tool returns a compacted view of the board, not the file bytes. Image
+payloads in the `files` map are reduced to their id, mime type, and size, and
+Excalidraw's per-element bookkeeping (`seed`, `version`, `versionNonce`,
+`updated`, `index`) is dropped, which turns a multi-megabyte board into a few
+hundred kilobytes. The view is capped at 384 KiB so the request stays below the
+body limit of the gateway in front of the model (nginx answers `413 Request
+Entity Too Large`): a board over that budget first loses freedraw points, group
+ids, bound-element lists, and arrow path points, then falls back to identity,
+geometry, and text only, and finally to as many elements as fit plus counts of
+what was left out. Any reduction is reported to the model in a `note` field, so
+it tells the user which parts of the board it could not see instead of guessing.
+Freedraw elements report a `pointCount` in place of their sample points.
 
 For direct edit requests, the harness forces an inspect-then-edit tool sequence
 instead of accepting a printed JSON “blueprint” as a successful canvas change.

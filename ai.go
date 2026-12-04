@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -28,6 +29,11 @@ const (
 	// high-level view instead of a wall of boxes.
 	maxDiagramOperations  = 24
 	aiResponseIdleTimeout = 5 * time.Minute
+	// maxCanvasContextBytes caps the board JSON handed to the model. The board
+	// travels with every tool round, and the gateway in front of Dramallama
+	// refuses oversized bodies (nginx answers 413), so the inspection payload is
+	// fitted to a fixed budget whatever the drawing contains.
+	maxCanvasContextBytes = 384 << 10
 )
 
 var errAIChatBoardChanged = errors.New("the chat board is no longer open")
@@ -118,7 +124,7 @@ var canvasTool = map[string]any{
 	"type": "function",
 	"function": map[string]any{
 		"name":        canvasToolName,
-		"description": "Read the currently open Excalidraw canvas file. Returns its filename and complete .excalidraw JSON, including elements, app state, and embedded files. Call this when the user's request depends on the drawing.",
+		"description": "Read the currently open Excalidraw canvas file. Returns its filename and the .excalidraw JSON: elements, a trimmed app state, and the files map with image ids, mime types, and sizes. Image bytes are omitted and very large boards are summarized. Call this when the user's request depends on the drawing.",
 		"parameters": map[string]any{
 			"type":                 "object",
 			"properties":           map[string]any{},
@@ -454,9 +460,9 @@ func requestAIModels(client *http.Client, endpoint, apiKey string) ([]AIModel, e
 // open board, encodes the Excalidraw element rules the tool schema cannot
 // express, and caps the length of the reply: the panel shows a short summary,
 // never blueprints or tool narration.
-const merlinSystemPrompt = `You are the AI assistant inside Excalibur. This conversation belongs only to the currently edited board %q (file %q). The current board is provided through get_canvas_file at the start of every user turn; ground your answer in that board and do not carry assumptions from another board.
+const merlinSystemPrompt = `You are the AI assistant inside Excalibur. This conversation belongs only to the currently edited board %q (file %q). The current board is provided through get_canvas_file at the start of every user turn; ground your answer in that board and do not carry assumptions from another board. The tool returns a compacted view: embedded images are listed by id, mime type, and size without their bytes, and a board too large for one payload arrives reduced or partial with a note saying what was left out. When that note is present, say which parts of the board you could not see instead of guessing at them.
 
-You can modify the drawing with apply_canvas_operations, which exposes the full persisted Excalidraw element model plus z-ordering. Always inspect first, preserve unrelated elements, use existing IDs for updates/deletes/reordering, and prefer a small number of precise operations. x/y are absolute scene coordinates; line, arrow, and freedraw points are numeric [x,y] pairs relative to the element's x/y. Use ellipse for circles. Excalidraw has no triangle type, so use a closed line. Use frameId to place elements in frames, groupIds for groups, containerId/boundElements for bound text, and startBinding/endBinding for connected arrows. Image fileId values must already exist in the inspected document's files map. Use reorder instead of trying to edit Excalidraw's managed index field. After an edit succeeds, normally report the result instead of repeatedly reading and editing. When a tool reports an error, correct the arguments and retry. Never claim to have inspected or changed the canvas unless the corresponding tool succeeded.
+You can modify the drawing with apply_canvas_operations, which exposes the full persisted Excalidraw element model plus z-ordering. Always inspect first, preserve unrelated elements, use existing IDs for updates/deletes/reordering, and prefer a small number of precise operations. x/y are absolute scene coordinates; line, arrow, and freedraw points are numeric [x,y] pairs relative to the element's x/y. Use ellipse for circles. Excalidraw has no triangle type, so use a closed line. Use frameId to place elements in frames, groupIds for groups, containerId/boundElements for bound text, and startBinding/endBinding for connected arrows. Image fileId values must already exist in the inspected document's files map, which lists ids, mime types, and sizes but never image bytes. Use reorder instead of trying to edit Excalidraw's managed index field. After an edit succeeds, normally report the result instead of repeatedly reading and editing. When a tool reports an error, correct the arguments and retry. Never claim to have inspected or changed the canvas unless the corresponding tool succeeded.
 
 Diagrams: when the user asks for a diagram, pick the fitting form - flowchart for processes, relationship map for dependencies, mind map for concept hierarchies, architecture map for system design, swimlane for cross-actor processes, and class, ER, or sequence diagrams built from boxes, labels, and arrows. Budgets are hard limits on the whole diagram, labels and arrows included: at most 8 shapes in one diagram (6 boxes for class, ER, architecture, and relationship diagrams, 4 lifelines for a sequence diagram, 3-10 steps for a flowchart, 4-6 branches for a mind map). The canvas tool rejects a diagram larger than that, so count before you send. When the request needs more than the budget - for example fifteen classes - draw the most important subset and list the rest as text in your reply; do not ask a follow-up question first. Lay boxes out on a grid with 200-300 unit horizontal and 100-150 unit vertical gaps (columns = ceil(sqrt(count))), or radially around the central topic for mind maps. Use strokeColor #1e1e1e with fills #a5d8ff for primary, #b2f2bb for secondary, #ffd43b for the focus element, and #ffc9c9 for warnings. Bind label text to its container and use fontFamily 5 with fontSize 20. Place new diagrams clear of existing content so the current drawing stays intact.
 
@@ -525,6 +531,7 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 	}
 	canvasInspected := false
 	canvasEdited := false
+	canvasOmitted := false
 	emitDelta := func(kind aiStreamKind, delta string) {
 		if delta != "" && requestID != "" {
 			a.emit("ai:stream", map[string]string{"requestId": requestID, "kind": string(kind), "delta": delta})
@@ -577,10 +584,11 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 			if editRequested && !canvasEdited {
 				// Some OpenAI-compatible models ignore tool_choice and print a JSON
 				// blueprint as prose. Do not present that as a successful canvas edit.
-				messages = append(messages, message, openAIMessage{
-					Role:    "system",
-					Content: "The user requested an actual canvas edit, but you answered with prose. Invoke the required function tool now. Do not print an element blueprint in the chat.",
-				})
+				reminder := "The user requested an actual canvas edit, but you answered with prose. Invoke the required function tool now. Do not print an element blueprint in the chat."
+				if canvasOmitted {
+					reminder += " The board was too large to inspect in full, so if the missing elements matter, tell the user which part of the board you could not see instead of guessing."
+				}
+				messages = append(messages, message, openAIMessage{Role: "system", Content: reminder})
 				continue
 			}
 			return content, nil
@@ -588,10 +596,11 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 		messages = append(messages, message)
 		for _, call := range message.ToolCalls {
 			result := ""
+			omitted := false
 			switch call.Function.Name {
 			case canvasToolName:
 				emitStatus("Reading the board")
-				result, err = a.canvasFileForAI(boardID)
+				result, omitted, err = a.canvasFileForAI(boardID)
 				if errors.Is(err, errAIChatBoardChanged) {
 					return "", err
 				}
@@ -600,6 +609,7 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 					result = string(encoded)
 				} else {
 					canvasInspected = true
+					canvasOmitted = omitted
 				}
 			case canvasOperationsTool:
 				if !canvasInspected {
@@ -746,6 +756,9 @@ func requestAIWithToolChoiceStream(client *http.Client, endpoint string, config 
 		}
 		if message == "" {
 			message = http.StatusText(response.StatusCode)
+		}
+		if response.StatusCode == http.StatusRequestEntityTooLarge {
+			return openAIMessage{}, fmt.Errorf("Dramallama rejected the request body as too large (HTTP 413): the conversation plus the board context exceeded the gateway limit; start a new chat and try a smaller board")
 		}
 		if response.StatusCode == http.StatusServiceUnavailable {
 			return openAIMessage{}, fmt.Errorf("Dramallama has no available client for this request (HTTP 503): %s", message)
@@ -1004,19 +1017,242 @@ func boundedResponseMessage(body []byte) string {
 	return message
 }
 
-func (a *App) canvasFileForAI(boardID string) (string, error) {
+func (a *App) canvasFileForAI(boardID string) (string, bool, error) {
 	name, data, err := a.canvasDataForAI(boardID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	result := map[string]any{"filename": name, "mimeType": "application/vnd.excalidraw+json"}
-	if json.Valid(data) {
-		result["content"] = json.RawMessage(data)
-	} else {
-		result["content"] = string(data)
+	content, omitted := canvasContextDocument(data)
+	encoded, err := json.Marshal(map[string]any{
+		"filename": name,
+		"mimeType": "application/vnd.excalidraw+json",
+		"content":  content,
+	})
+	return string(encoded), omitted, err
+}
+
+// canvasContextDocument renders the open board for the model. The board file can
+// be tens of megabytes once it holds a few embedded images, and the whole
+// request is refused by the gateway long before that, so Excalidraw's image
+// payloads and per-element bookkeeping are dropped and the rest is fitted to
+// maxCanvasContextBytes. The second result reports whether elements had to be
+// left out.
+func canvasContextDocument(data []byte) (any, bool) {
+	var scene map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&scene); err != nil {
+		return canvasContextText(string(data)), false
 	}
-	encoded, err := json.Marshal(result)
-	return string(encoded), err
+	rawElements, _ := scene["elements"].([]any)
+	document := map[string]any{
+		"type":     scene["type"],
+		"version":  scene["version"],
+		"source":   scene["source"],
+		"appState": canvasContextAppState(scene["appState"]),
+		"files":    canvasContextFiles(scene["files"]),
+	}
+	base, err := json.Marshal(document)
+	if err != nil {
+		return canvasContextText(string(data)), false
+	}
+	// Prefer the full element model. A board too large for that degrades to
+	// identity, geometry, and text, and finally to as many elements as fit.
+	levels := canvasContextLevels()
+	for index, level := range levels {
+		delete(document, "omittedElements")
+		delete(document, "omittedByType")
+		delete(document, "note")
+		budget := maxCanvasContextBytes - len(base) - 1024
+		elements, kept := fitCanvasElements(rawElements, level.render, budget)
+		document["elements"] = elements
+		if kept == len(rawElements) {
+			if level.note != "" {
+				document["note"] = level.note
+			}
+			return document, false
+		}
+		if index == len(levels)-1 {
+			// The last level still overflows, so report what is missing instead
+			// of sending a board the gateway would reject.
+			document["omittedElements"] = len(rawElements) - kept
+			document["omittedByType"] = canvasElementCounts(rawElements[kept:])
+			document["note"] = "the board is larger than one inspection payload, so this is a partial view: use the listed ids for edits, and say which parts of the board you could not see rather than guessing at them"
+		}
+	}
+	return document, true
+}
+
+// canvasContextLevel is one element view plus the note that explains what it
+// left out. Levels run from most to least detailed.
+type canvasContextLevel struct {
+	render func(map[string]any) map[string]any
+	note   string
+}
+
+// canvasContextOptionalFields are dropped by the second level. They cost the
+// most bytes per element and can be recovered from Excalidraw itself.
+var canvasContextOptionalFields = []string{
+	"originalText", "points", "lastCommittedPoint", "pressures", "simulatePressure",
+	"fixedSegments", "boundElements", "groupIds", "roundness", "status", "scale",
+	"crop", "autoResize", "lineHeight",
+}
+
+func canvasContextLevels() []canvasContextLevel {
+	properties := canvasElementProperties(true)
+	render := func(dropped []string) func(map[string]any) map[string]any {
+		skipped := make(map[string]struct{}, len(dropped))
+		for _, key := range dropped {
+			skipped[key] = struct{}{}
+		}
+		return func(element map[string]any) map[string]any {
+			compact := make(map[string]any, len(element))
+			for key, value := range element {
+				// seed, version, versionNonce, updated, and index are Excalidraw's
+				// own bookkeeping: the write tool rejects them and they cost more
+				// per element than anything the model reads.
+				if _, supported := properties[key]; !supported {
+					continue
+				}
+				if _, drop := skipped[key]; drop {
+					continue
+				}
+				compact[key] = value
+			}
+			if typeName, _ := compact["type"].(string); typeName == "freedraw" {
+				// A single doodle carries thousands of sample points that say little
+				// beyond its bounding box, which is already included.
+				if points, ok := compact["points"].([]any); ok {
+					compact["pointCount"] = len(points)
+				}
+				delete(compact, "points")
+				delete(compact, "pressures")
+			}
+			return compact
+		}
+	}
+	outline := func(element map[string]any) map[string]any {
+		compact := make(map[string]any, 9)
+		for _, key := range []string{"id", "type", "x", "y", "width", "height", "text", "containerId", "fileId"} {
+			if value, ok := element[key]; ok {
+				compact[key] = value
+			}
+		}
+		if text, ok := compact["text"].(string); ok {
+			compact["text"] = truncateCanvasText(text, 320)
+		}
+		return compact
+	}
+	return []canvasContextLevel{
+		{render: render(nil)},
+		{
+			render: render(canvasContextOptionalFields),
+			note:   "the board is large, so this view drops freedraw points, group ids, bound-element lists, and arrow path points; every element is still listed with its id, geometry, text, and styling",
+		},
+		{
+			render: outline,
+			note:   "the board is very large, so this is a flat view: identity, geometry, and text only; use the listed ids for edits and say which parts you could not see rather than guessing",
+		},
+	}
+}
+
+// fitCanvasElements renders elements until the byte budget is spent so the
+// encoded list cannot outgrow it.
+func fitCanvasElements(elements []any, render func(map[string]any) map[string]any, budget int) ([]any, int) {
+	kept := make([]any, 0, len(elements))
+	for _, raw := range elements {
+		element, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		compact := render(element)
+		encoded, err := json.Marshal(compact)
+		if err != nil || len(encoded)+1 > budget {
+			break
+		}
+		budget -= len(encoded) + 1
+		kept = append(kept, compact)
+	}
+	return kept, len(kept)
+}
+
+// canvasElementCounts summarizes the elements a partial view leaves out.
+func canvasElementCounts(elements []any) map[string]int {
+	counts := make(map[string]int, 8)
+	for _, raw := range elements {
+		element, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		typeName, _ := element["type"].(string)
+		if typeName == "" {
+			typeName = "unknown"
+		}
+		counts[typeName]++
+	}
+	return counts
+}
+
+// canvasContextFiles lists embedded images by id without their base64 payloads.
+func canvasContextFiles(value any) map[string]any {
+	files, ok := value.(map[string]any)
+	if !ok || len(files) == 0 {
+		return nil
+	}
+	listed := make(map[string]any, len(files))
+	for id, raw := range files {
+		entry, _ := raw.(map[string]any)
+		compact := make(map[string]any, 2)
+		if mimeType, ok := entry["mimeType"]; ok {
+			compact["mimeType"] = mimeType
+		}
+		if data, ok := entry["dataURL"].(string); ok {
+			compact["encodedBytes"] = len(data)
+		}
+		listed[id] = compact
+	}
+	return listed
+}
+
+// canvasContextAppState keeps the few app-state fields that describe the board.
+func canvasContextAppState(value any) map[string]any {
+	appState, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	trimmed := make(map[string]any, 2)
+	for _, key := range []string{"viewBackgroundColor", "gridSize"} {
+		if field, ok := appState[key]; ok {
+			trimmed[key] = field
+		}
+	}
+	if len(trimmed) == 0 {
+		return nil
+	}
+	return trimmed
+}
+
+// canvasContextText keeps unparsable board content inside the same budget.
+func canvasContextText(data string) string {
+	if len(data) <= maxCanvasContextBytes {
+		return data
+	}
+	cut := maxCanvasContextBytes
+	for cut > 0 && !utf8.RuneStart(data[cut]) {
+		cut--
+	}
+	return data[:cut] + "\n…truncated"
+}
+
+func truncateCanvasText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "…"
 }
 
 // canvasDataForAI obtains the freshest webview state. takePending consumes the
