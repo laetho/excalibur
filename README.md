@@ -69,6 +69,19 @@ versions only carry a zoom: those fill the viewport at that zoom, which is what 
 box of `viewport size / zoom` means, and the first time one is edited it gets a
 real box.
 
+Rows stay quiet: the framing numbers sit behind a chevron and only the summary
+line shows, and moving a slide up or down the list animates the rows to their new
+places so a reorder reads as a move rather than a jump.
+
+The panel's **Transition** section decides how the presenter travels between
+slides. It is a cubic-bezier easing plus a duration in milliseconds, drawn as a
+curve with presets for the shapes worth reaching for — Cut (0 ms, an instant
+switch), Linear, Ease, Glide (the default, an ease-out), Ease in, Ease out,
+Smooth, and Overshoot, which passes the target and settles back. The four
+control points are editable, so a curve can be tuned by hand; the x handles stay
+inside 0-1 the way CSS requires, while y is free. The transition belongs to the
+deck, so it is saved in the board file and syncs with it.
+
 Each row in the panel has a frame button that opens the framing editor for that
 slide: the camera pulls back a little and a purple bounding box appears over the
 region the slide shows. Drag the box or its eight handles to reframe, then save

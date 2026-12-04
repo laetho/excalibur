@@ -21,6 +21,11 @@ import { CaptureUpdateAction } from '@excalidraw/excalidraw'
 import type { AppState } from '@excalidraw/excalidraw/types'
 import type { Viewport } from './backend'
 
+/** A CSS-style cubic-bezier easing: `cubic-bezier(x1, y1, x2, y2)`. */
+export type SlideEasing = [number, number, number, number]
+/** How the presenter travels between slides. */
+export type SlideTransition = { easing: SlideEasing; duration: number }
+
 export type SlideAnchor = {
   id: string
   /** Scene-space centre of the framed box. */
@@ -33,7 +38,7 @@ export type SlideAnchor = {
   height?: number
   name?: string
 }
-export type SlidesData = { slides?: SlideAnchor[] }
+export type SlidesData = { slides?: SlideAnchor[]; transition?: SlideTransition }
 /** The top-level app-owned node on the serialized board JSON. */
 export type ExcaliburWire = { excalibur?: SlidesData }
 
@@ -63,6 +68,106 @@ export function isSlideAnchor(value: unknown): value is SlideAnchor {
   )
 }
 
+/** The ease-out cubic the presenter used before transitions were tunable. */
+export const DEFAULT_TRANSITION: SlideTransition = { easing: [0.33, 1, 0.68, 1], duration: 380 }
+export const MAX_TRANSITION_MS = 3000
+
+/** Named easings offered in the panel; each is a plain cubic-bezier. */
+export const TRANSITION_PRESETS: { id: string; name: string; transition: SlideTransition }[] = [
+  { id: 'cut', name: 'Cut', transition: { easing: [0, 0, 1, 1], duration: 0 } },
+  { id: 'linear', name: 'Linear', transition: { easing: [0, 0, 1, 1], duration: 320 } },
+  { id: 'ease', name: 'Ease', transition: { easing: [0.25, 0.1, 0.25, 1], duration: 380 } },
+  { id: 'glide', name: 'Glide', transition: DEFAULT_TRANSITION },
+  { id: 'ease-in', name: 'Ease in', transition: { easing: [0.42, 0, 1, 1], duration: 420 } },
+  { id: 'ease-out', name: 'Ease out', transition: { easing: [0, 0, 0.58, 1], duration: 420 } },
+  { id: 'smooth', name: 'Smooth', transition: { easing: [0.65, 0, 0.35, 1], duration: 520 } },
+  { id: 'overshoot', name: 'Overshoot', transition: { easing: [0.34, 1.56, 0.64, 1], duration: 560 } },
+]
+
+function isFiniteBetween(value: unknown, min: number, max: number): value is number {
+  return isFiniteNumber(value) && value >= min && value <= max
+}
+
+/** A cubic-bezier with both x control points inside [0, 1], as CSS requires. */
+export function isSlideEasing(value: unknown): value is SlideEasing {
+  const easing = value as unknown[] | null | undefined
+  return (
+    Array.isArray(easing) &&
+    easing.length === 4 &&
+    isFiniteBetween(easing[0], 0, 1) &&
+    isFiniteNumber(easing[1]) &&
+    isFiniteBetween(easing[2], 0, 1) &&
+    isFiniteNumber(easing[3])
+  )
+}
+
+export function isSlideTransition(value: unknown): value is SlideTransition {
+  const transition = value as SlideTransition | null | undefined
+  return (
+    !!transition &&
+    isSlideEasing(transition.easing) &&
+    isFiniteBetween(transition.duration, 0, MAX_TRANSITION_MS)
+  )
+}
+
+export function sameTransition(a: SlideTransition, b: SlideTransition): boolean {
+  return (
+    a.duration === b.duration &&
+    a.easing[0] === b.easing[0] &&
+    a.easing[1] === b.easing[1] &&
+    a.easing[2] === b.easing[2] &&
+    a.easing[3] === b.easing[3]
+  )
+}
+
+/** The transition stored on a board, or the default when it has none. */
+export function readTransition(data: unknown): SlideTransition {
+  const transition = (data as ExcaliburWire | null | undefined)?.excalibur?.transition
+  return isSlideTransition(transition) ? transition : DEFAULT_TRANSITION
+}
+
+/** One axis of a cubic-bezier, for the parameters `u` in [0, 1]. */
+function bezierAxis(u: number, p1: number, p2: number): number {
+  const inverse = 1 - u
+  return 3 * inverse * inverse * u * p1 + 3 * inverse * u * u * p2 + u * u * u
+}
+
+function bezierSlope(u: number, p1: number, p2: number): number {
+  const inverse = 1 - u
+  return 3 * inverse * inverse * p1 + 6 * inverse * u * (p2 - p1) + 3 * u * u * (1 - p2)
+}
+
+/**
+ * Progress through an easing at time fraction `t`, the way CSS reads
+ * `cubic-bezier(...)` with `animation-timing-function`. Newton converges in a few
+ * steps for the curves the presets use, and bisection finishes the rare curve
+ * where the slope goes flat.
+ */
+export function easeWith(easing: SlideEasing, t: number): number {
+  const time = Math.min(1, Math.max(0, t))
+  if (time === 0 || time === 1) return time
+  let u = time
+  for (let step = 0; step < 8; step++) {
+    const x = bezierAxis(u, easing[0], easing[2])
+    const delta = x - time
+    if (Math.abs(delta) < 1e-6) break
+    const slope = bezierSlope(u, easing[0], easing[2])
+    if (Math.abs(slope) < 1e-6) break
+    u = Math.min(1, Math.max(0, u - delta / slope))
+  }
+  if (Math.abs(bezierAxis(u, easing[0], easing[2]) - time) > 1e-4) {
+    let low = 0
+    let high = 1
+    for (let step = 0; step < 20; step++) {
+      const middle = (low + high) / 2
+      if (bezierAxis(middle, easing[0], easing[2]) < time) low = middle
+      else high = middle
+    }
+    u = (low + high) / 2
+  }
+  return bezierAxis(u, easing[1], easing[3])
+}
+
 /** The slide anchors stored on a board, or [] when there are none. */
 export function readSlides(data: unknown): SlideAnchor[] {
   const excalibur = (data as ExcaliburWire | null | undefined)?.excalibur
@@ -74,7 +179,7 @@ export function readSlides(data: unknown): SlideAnchor[] {
  * Inject the anchors into a serialized board JSON string. When there are none
  * the `excalibur` node is dropped entirely, so an emptied board tidies itself.
  */
-export function injectSlides(json: string, slides: SlideAnchor[]): string {
+export function injectSlides(json: string, slides: SlideAnchor[], transition: SlideTransition = DEFAULT_TRANSITION): string {
   const data = JSON.parse(json) as Record<string, unknown>
   const next = slides.map(({ id, x, y, zoom, width, height, name }) => ({
     id,
@@ -90,7 +195,8 @@ export function injectSlides(json: string, slides: SlideAnchor[]): string {
     return JSON.stringify(data)
   }
   const existing = data.excalibur as Record<string, unknown> | undefined
-  return JSON.stringify({ ...data, excalibur: { ...existing, slides: next } })
+  const wire: SlidesData = { slides: next, ...(isSlideTransition(transition) ? { transition } : {}) }
+  return JSON.stringify({ ...data, excalibur: { ...existing, ...wire } })
 }
 
 /** A fresh anchor id, unique enough within a board. */

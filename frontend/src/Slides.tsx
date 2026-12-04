@@ -3,27 +3,52 @@ import type { AppState } from '@excalidraw/excalidraw/types'
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Viewport } from './backend'
-import { ArrowUpIcon, CloseIcon, EyeIcon, FrameIcon, PlayIcon, PlusIcon, SlidesIcon, SparklesIcon, StopIcon } from './icons'
 import {
+  ArrowUpIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  EyeIcon,
+  FrameIcon,
+  PlayIcon,
+  PlusIcon,
+  SlidesIcon,
+  SparklesIcon,
+  StopIcon,
+} from './icons'
+import {
+  MAX_TRANSITION_MS,
+  TRANSITION_PRESETS,
   anchorRect,
   anchorToView,
   boxToAnchor,
+  easeWith,
   framingEditView,
+  sameTransition,
   viewToAnchor,
   viewId,
   type SlideAnchor,
+  type SlideEasing,
   type SlideRegion,
+  type SlideTransition,
 } from './slideUtils'
 
-const ANIMATE_MS = 380
 /** The smallest framing box the editor allows, in screen pixels. */
 const MIN_FRAMING_PX = 32
 const FRAMING_HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const
 type FramingHandle = (typeof FRAMING_HANDLES)[number] | 'move'
 /** The box being dragged: the slide it belongs to plus its scene rectangle. */
 type Framing = { index: number; id: string; box: SlideRegion }
-const easeOutCubic = (t: number) => 1 - (1 - t) ** 3
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
+
+/** A framed value for the row summary: whole scene units, so the line stays short. */
+const formatCoord = (value: number) => (Number.isFinite(value) ? String(Math.round(value)) : '–')
+const formatZoom = (value: number) => (Number.isFinite(value) ? String(Math.round(value * 100) / 100) : '–')
+
+/** The easing drawn as an SVG path in a 0-100 box, with y growing upwards. */
+function easingPath(easing: SlideEasing): string {
+  const [x1, y1, x2, y2] = easing
+  return `M 0 100 C ${x1 * 100} ${100 - y1 * 100} ${x2 * 100} ${100 - y2 * 100} 100 0`
+}
 
 /** The viewport currently on the canvas. */
 function currentView(api: ExcalidrawImperativeAPI): Viewport {
@@ -43,22 +68,30 @@ function setCamera(api: ExcalidrawImperativeAPI, view: Viewport, viewModeEnabled
   })
 }
 
-/** Tween the camera to a viewport over ~380ms, never touching the undo stack.
- *  `box.current` is updated with the id of the latest scheduled frame so the
- *  caller's `stopAnimation()` can cancel the genuine in-flight frame (not just
- *  the first one), which is what lets exit return to edit mode. */
+/** Tween the camera to a viewport, never touching the undo stack. The deck's
+ *  transition decides the easing and the duration, and a "Cut" (0 ms) moves
+ *  straight there. `box.current` is updated with the id of the latest scheduled
+ *  frame so the caller's `stopAnimation()` can cancel the genuine in-flight frame
+ *  (not just the first one), which is what lets exit return to edit mode. */
 function animateCamera(
   api: ExcalidrawImperativeAPI,
   to: Viewport,
   viewModeEnabled: boolean,
   box: { current: number },
+  transition: SlideTransition,
 ) {
   const from = currentView(api)
+  if (transition.duration <= 0) {
+    box.current = 0
+    setCamera(api, to, viewModeEnabled)
+    return
+  }
   const t0 = performance.now()
   box.current = 0
   const frame = (t: number) => {
-    const p = Math.min(1, (t - t0) / ANIMATE_MS)
-    const e = easeOutCubic(p)
+    const p = Math.min(1, (t - t0) / transition.duration)
+    // An overshoot easing is allowed to run past 1 and settle back.
+    const e = easeWith(transition.easing, p)
     setCamera(api, {
       scrollX: lerp(from.scrollX, to.scrollX, e),
       scrollY: lerp(from.scrollY, to.scrollY, e),
@@ -76,18 +109,39 @@ type SlidesProps = {
   /** Bumped by the host when Merlin builds a deck, which opens the panel. */
   openRequest?: number
   onChange: (slides: SlideAnchor[]) => void
+  /** How the deck travels between slides; saved with the deck. */
+  transition: SlideTransition
+  onTransitionChange: (transition: SlideTransition) => void
   /** Asks the host to build a deck with Merlin; absent when Merlin is disabled. */
   onGenerate?: () => void
   getApi: () => ExcalidrawImperativeAPI | null
   onPresentingChange: (presenting: boolean) => void
 }
 
-export default function Slides({ boardName, slides, openRequest = 0, onChange, onGenerate, getApi, onPresentingChange }: SlidesProps) {
+export default function Slides({
+  boardName,
+  slides,
+  openRequest = 0,
+  onChange,
+  transition,
+  onTransitionChange,
+  onGenerate,
+  getApi,
+  onPresentingChange,
+}: SlidesProps) {
   const [open, setOpen] = useState(false)
   const [presenting, setPresenting] = useState(false)
   const [current, setCurrent] = useState(0)
   const slidesRef = useRef(slides)
   slidesRef.current = slides
+  const transitionRef = useRef(transition)
+  transitionRef.current = transition
+  /** Rows whose framing inputs are open, keyed by slide id so reordering keeps them. */
+  const [openFraming, setOpenFraming] = useState<Set<string>>(() => new Set())
+  const [showTransition, setShowTransition] = useState(false)
+  const rowRefs = useRef(new Map<string, HTMLLIElement>())
+  const rowTops = useRef(new Map<string, number>())
+  const previousOrder = useRef('')
   const currentRef = useRef(0)
   const rafRef = useRef(0)
   const restoreViewRef = useRef<Viewport | null>(null)
@@ -150,6 +204,50 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
     return Math.max(240, s.width - covered)
   }, [])
 
+  const toggleFraming = useCallback((id: string) => {
+    setOpenFraming((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }, [])
+
+  const registerRow = useCallback((id: string, element: HTMLLIElement | null) => {
+    if (element) rowRefs.current.set(id, element)
+    else rowRefs.current.delete(id)
+  }, [])
+
+  const setDuration = useCallback(
+    (raw: string) => {
+      const value = Number(raw)
+      if (!Number.isFinite(value)) return
+      onTransitionChange({ ...transition, duration: Math.min(MAX_TRANSITION_MS, Math.max(0, Math.round(value))) })
+    },
+    [onTransitionChange, transition],
+  )
+
+  const setEasingPart = useCallback(
+    (slot: number, raw: string) => {
+      const value = Number(raw)
+      if (!Number.isFinite(value)) return
+      // Both x handles stay inside [0, 1] like CSS requires; y is free, which is
+      // what lets an overshoot curve pass the target before settling.
+      const easing: SlideEasing = [...transition.easing]
+      easing[slot] = slot === 0 || slot === 2 ? Math.min(1, Math.max(0, value)) : value
+      onTransitionChange({ ...transition, easing })
+    },
+    [onTransitionChange, transition],
+  )
+
+  const activePreset = TRANSITION_PRESETS.find((preset) => sameTransition(preset.transition, transition))
+  /** The curve box grows with an overshoot handle, so the whole shape stays visible. */
+  const curveAbove = Math.max(0, transition.easing[1], transition.easing[3]) * 100
+  const curveBelow = Math.max(0, -transition.easing[1], -transition.easing[3]) * 100
+  const curveViewBox = `0 ${-curveAbove} 100 ${100 + curveAbove + curveBelow}`
+  /** Identifies the row order, so the reorder animation only runs when it changes. */
+  const order = slides.map((slide) => slide.id).join('|')
+
   const captureCurrent = useCallback(() => {
     const api = getApi()
     if (!api) return
@@ -190,7 +288,7 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
       const anchor = slidesRef.current[index]
       if (!anchor) return
       const s = api.getAppState()
-      animateCamera(api, anchorToView(anchor, visibleWidth(api), s.height), false, rafRef)
+      animateCamera(api, anchorToView(anchor, visibleWidth(api), s.height), false, rafRef, transitionRef.current)
     },
     [getApi, stopAnimation, visibleWidth],
   )
@@ -206,7 +304,7 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
       if (!animate) return
       const s = api.getAppState()
       const anchor = slidesRef.current[index]
-      if (anchor) animateCamera(api, anchorToView(anchor, s.width, s.height), true, rafRef)
+      if (anchor) animateCamera(api, anchorToView(anchor, s.width, s.height), true, rafRef, transitionRef.current)
     },
     [getApi, presenting, stopAnimation],
   )
@@ -222,7 +320,7 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
     onPresentRef.current(true)
     const s = api.getAppState()
     const anchor = slidesRef.current[0]
-    if (anchor) animateCamera(api, anchorToView(anchor, s.width, s.height), true, rafRef)
+    if (anchor) animateCamera(api, anchorToView(anchor, s.width, s.height), true, rafRef, transitionRef.current)
   }, [getApi, stopAnimation])
 
   const exitPresent = useCallback(() => {
@@ -248,7 +346,7 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
       setFramingIndex(index)
       stopAnimation()
       // Pull back from the slide, so the whole box and its handles are on screen.
-      animateCamera(api, framingEditView(box, visibleWidth(api), s.height), false, rafRef)
+      animateCamera(api, framingEditView(box, visibleWidth(api), s.height), false, rafRef, transitionRef.current)
     },
     [getApi, stopAnimation, visibleWidth],
   )
@@ -268,7 +366,7 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
     const next = slidesRef.current.map((slide, slot) => (slot === index ? boxToAnchor(slide, framing.box, s.width, s.height) : slide))
     onChange(next)
     stopAnimation()
-    animateCamera(api, anchorToView(next[index], visibleWidth(api), s.height), false, rafRef)
+    animateCamera(api, anchorToView(next[index], visibleWidth(api), s.height), false, rafRef, transitionRef.current)
   }, [getApi, onChange, stopAnimation, visibleWidth])
 
   const cancelFraming = useCallback(() => {
@@ -280,7 +378,7 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
     if (!api || !anchor) return
     const s = api.getAppState()
     stopAnimation()
-    animateCamera(api, anchorToView(anchor, visibleWidth(api), s.height), false, rafRef)
+    animateCamera(api, anchorToView(anchor, visibleWidth(api), s.height), false, rafRef, transitionRef.current)
   }, [getApi, stopAnimation, visibleWidth])
 
   /** The keyboard listener outlives renders, so it reaches the handlers through refs. */
@@ -368,6 +466,39 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
   }, [framingIndex, visibleWidth])
+
+  // A slide that moves up or down the list is animated to its new place, so a
+  // reorder reads as a move. offsetTop ignores the transform a row is animating
+  // with, so a second reorder measures the real list position.
+  useLayoutEffect(() => {
+    const reordered = previousOrder.current !== '' && previousOrder.current !== order
+    previousOrder.current = order
+    const measured = new Map<string, number>()
+    rowRefs.current.forEach((element, id) => {
+      const top = element.offsetTop
+      measured.set(id, top)
+      const before = rowTops.current.get(id)
+      if (!reordered || before === undefined) return
+      const delta = before - top
+      if (Math.abs(delta) < 1) return
+      element.style.transition = 'none'
+      element.style.transform = `translateY(${delta}px)`
+      requestAnimationFrame(() => {
+        element.style.transition = 'transform 200ms cubic-bezier(0.33, 1, 0.68, 1)'
+        element.style.transform = ''
+      })
+      element.addEventListener(
+        'transitionend',
+        () => {
+          element.style.transition = ''
+        },
+        { once: true },
+      )
+    })
+    rowTops.current = measured
+    // Only a reorder or a row that changed height can move rows, so name typing
+    // does not force a layout read.
+  }, [order, openFraming])
 
   // Enter saves the framing, Escape drops it - both from anywhere, so the user
   // never has to find the confirm button with the pointer still on a handle.
@@ -501,10 +632,64 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
               )}
             </div>
 
+            {/* Transition between slides: a cubic-bezier plus its duration, with
+                presets for the curves worth reaching for. */}
+            <div className="slides-transition">
+              <button
+                type="button"
+                className={`slides-section-toggle${showTransition ? ' open' : ''}`}
+                aria-expanded={showTransition}
+                onClick={() => setShowTransition((open) => !open)}
+              >
+                <span>Transition</span>
+                <span className="slides-section-value">{activePreset?.name ?? 'Custom'} · {transition.duration} ms</span>
+                <ChevronDownIcon />
+              </button>
+              {showTransition && (
+                <div className="slides-transition-body">
+                  <svg className="slides-curve" viewBox={curveViewBox} role="img" aria-label="Transition curve">
+                    <line className="slides-curve-guide" x1="0" y1="100" x2="100" y2="0" />
+                    <path className="slides-curve-line" d={easingPath(transition.easing)} />
+                  </svg>
+                  <div className="slides-presets">
+                    {TRANSITION_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`slides-preset${activePreset?.id === preset.id ? ' active' : ''}`}
+                        onClick={() => onTransitionChange(preset.transition)}
+                      >
+                        {preset.name}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="slides-transition-fields">
+                    <label className="slides-duration" title="How long the move between slides takes">
+                      <input type="number" min="0" max={MAX_TRANSITION_MS} step="20" value={transition.duration} onChange={(event) => setDuration(event.target.value)} />
+                      <span>ms</span>
+                    </label>
+                    {(['x1', 'y1', 'x2', 'y2'] as const).map((label, slot) => (
+                      <label key={label}>
+                        <span>{label}</span>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min={slot === 0 || slot === 2 ? 0 : undefined}
+                          max={slot === 0 || slot === 2 ? 1 : undefined}
+                          value={transition.easing[slot]}
+                          onChange={(event) => setEasingPart(slot, event.target.value)}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
             {hasSlides ? (
               <ol className="slides-list">
                 {slides.map((anchor, index) => (
-                  <li key={anchor.id} className="slides-row">
+                  <li key={anchor.id} className="slides-row" ref={(element) => registerRow(anchor.id, element)}>
                     <div className="slides-row-top">
                       <span className="slides-index">{index + 1}</span>
                       <input
@@ -537,6 +722,19 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
                         </button>
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      className={`slides-framing-toggle${openFraming.has(anchor.id) ? ' open' : ''}`}
+                      aria-expanded={openFraming.has(anchor.id)}
+                      title="Framing details"
+                      onClick={() => toggleFraming(anchor.id)}
+                    >
+                      <span>
+                        x {formatCoord(anchor.x)} · y {formatCoord(anchor.y)} · zoom {formatZoom(anchor.zoom)}
+                      </span>
+                      <ChevronDownIcon />
+                    </button>
+                    {openFraming.has(anchor.id) && (
                     <div className="slides-coords">
                       <label>
                         <span>x</span>
@@ -572,6 +770,7 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
                         />
                       </label>
                     </div>
+                    )}
                   </li>
                 ))}
               </ol>

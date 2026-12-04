@@ -3565,6 +3565,186 @@ body:has(.default-sidebar) .slides-toggle {
   outline: none;
 }
 
+/* The framing values are reference material, so they collapse to one muted line
+   and the deck stays the thing the panel shows. */
+.slides-framing-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.slides-framing-toggle > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slides-framing-toggle svg {
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  flex-shrink: 0;
+  transition: transform 150ms ease;
+}
+
+.slides-framing-toggle.open svg {
+  transform: rotate(180deg);
+}
+
+.slides-framing-toggle:hover {
+  background: var(--row-hover);
+  color: var(--text-primary);
+}
+
+/* Transition editor: also a collapsed summary line, with the easing curve drawn
+   beside the presets so the shape is the thing you pick from. */
+.slides-transition {
+  border-bottom: 1px solid var(--divider);
+}
+
+.slides-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 16px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.slides-section-value {
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slides-section-toggle svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  transition: transform 150ms ease;
+}
+
+.slides-section-toggle.open svg {
+  transform: rotate(180deg);
+}
+
+.slides-section-toggle:hover {
+  background: var(--row-hover);
+}
+
+.slides-transition-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 16px 14px;
+}
+
+.slides-curve {
+  width: 100%;
+  height: 84px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 8px;
+  background: var(--control-bg);
+}
+
+.slides-curve-guide {
+  stroke: var(--sidebar-border);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.slides-curve-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.slides-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.slides-preset {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.slides-preset:hover {
+  background: var(--row-hover);
+}
+
+.slides-preset.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.slides-transition-fields {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.slides-transition-fields label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 6px;
+}
+
+.slides-transition-fields label > span {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.slides-transition-fields input {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11.5px;
+  outline: none;
+}
+
 .slides-empty {
   margin: 24px 16px;
   font-size: 13px;
