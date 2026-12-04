@@ -156,8 +156,8 @@ export function onAICanvasOperations(cb: (boardId: string, json: string) => void
   return Promise.resolve(() => {})
 }
 
-/** A slide deck produced by the Wails AI harness. */
-export function onAISlides(cb: (boardId: string, slides: ipc.AISlideRequest[]) => void): Promise<Unlisten> {
+/** A slide deck produced by the Wails AI harness; `preview` is the streaming draft. */
+export function onAISlides(cb: (boardId: string, slides: ipc.AISlideRequest[], preview: boolean) => void): Promise<Unlisten> {
   if (isWails) return ipc.onAISlides(cb)
   return Promise.resolve(() => {})
 }

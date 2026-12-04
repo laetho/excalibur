@@ -387,9 +387,14 @@ export type AISlideRequest = {
   region?: { x: number; y: number; width: number; height: number }
 }
 
-/** A validated slide deck for the open board. */
-export function onAISlides(cb: (boardId: string, slides: AISlideRequest[]) => void): Promise<Unlisten> {
-  return listen<{ boardId: string; slides: AISlideRequest[] }>('canvas:ai-slides', (payload) => cb(payload.boardId, payload.slides))
+/**
+ * A slide deck for the open board. `preview` marks the draft that streams in while
+ * Merlin is still writing the rest of the deck; the validated deck follows it.
+ */
+export function onAISlides(cb: (boardId: string, slides: AISlideRequest[], preview: boolean) => void): Promise<Unlisten> {
+  return listen<{ boardId: string; slides: AISlideRequest[]; preview?: boolean }>('canvas:ai-slides', (payload) =>
+    cb(payload.boardId, payload.slides, payload.preview === true),
+  )
 }
 
 /**

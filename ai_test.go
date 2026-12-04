@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -145,7 +146,7 @@ func TestCanvasContextDocumentBoundsHugeBoard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	content, omitted := canvasContextDocument(data)
+	content, omitted := canvasContextDocument(data, false)
 	if !omitted {
 		t.Fatal("huge board was not reported as partial")
 	}
@@ -173,7 +174,7 @@ func TestCanvasContextDocumentBoundsHugeBoard(t *testing.T) {
 
 func TestCanvasContextDocumentKeepsUnparsableBoardWithinBudget(t *testing.T) {
 	data := strings.Repeat("x", 3*maxCanvasContextBytes)
-	content, omitted := canvasContextDocument([]byte(data))
+	content, omitted := canvasContextDocument([]byte(data), false)
 	text, ok := content.(string)
 	if !ok {
 		t.Fatalf("content = %T, want string", content)
@@ -191,8 +192,113 @@ func TestCanvasContextDocumentKeepsUnparsableBoardWithinBudget(t *testing.T) {
 
 func mustCanvasContext(t *testing.T, data []byte) any {
 	t.Helper()
-	content, _ := canvasContextDocument(data)
+	content, _ := canvasContextDocument(data, false)
 	return content
+}
+
+// mustFlatCanvasContext is the board view a deck turn starts from.
+func mustFlatCanvasContext(t *testing.T, data []byte) any {
+	t.Helper()
+	content, _ := canvasContextDocument(data, true)
+	return content
+}
+
+func TestCanvasContextDeckViewIsFlat(t *testing.T) {
+	elements := make([]any, 200)
+	for index := range elements {
+		elements[index] = map[string]any{
+			"id":   fmt.Sprintf("el-%03d", index),
+			"type": "rectangle", "x": 1234.567891234 + float64(index)*300, "y": 987.654321987,
+			"width": 240.5, "height": 120.25, "text": "a label",
+			"strokeColor": "#1e1e1e", "backgroundColor": "#a5d8ff", "fillStyle": "solid",
+			"strokeWidth": 2, "strokeStyle": "solid", "roughness": 1, "opacity": 100,
+			"roundness": map[string]any{"type": 3}, "boundElements": []any{},
+			"groupIds": []any{}, "containerId": nil, "seed": 123, "versionNonce": 456,
+		}
+	}
+	data := []byte(mustMarshal(t, map[string]any{"type": "excalidraw", "version": 2, "elements": elements}))
+
+	full := mustMarshal(t, mustCanvasContext(t, data))
+	flat := mustMarshal(t, mustFlatCanvasContext(t, data))
+	if len(flat)*3 > len(full)*2 {
+		t.Fatalf("flat deck view is %d bytes, the full view is %d: not enough smaller", len(flat), len(full))
+	}
+	for _, forbidden := range []string{"strokeColor", "roundness", "groupIds", "containerId", "fillStyle", "opacity"} {
+		if strings.Contains(flat, forbidden) {
+			t.Errorf("flat deck view still contains %q", forbidden)
+		}
+	}
+	if !strings.Contains(flat, `"x":1235`) || !strings.Contains(flat, `"y":988`) {
+		t.Error("flat deck view kept fractional coordinates")
+	}
+	if !strings.Contains(flat, "a label") {
+		t.Error("flat deck view dropped element text")
+	}
+}
+
+func TestJSONObjectEnd(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int
+		ok   bool
+	}{
+		{`{"a":1}`, 7, true},
+		{`{"a":{"b":2}}rest`, 13, true},
+		{`{"name":"}"}`, 12, true},
+		{`{"name":"\"}"}`, 14, true},
+		{`{"a":`, 0, false},
+		{`{"a":"unterminated}`, 0, false},
+	}
+	for _, test := range cases {
+		end, ok := jsonObjectEnd(test.in)
+		if ok != test.ok || (ok && end != test.want) {
+			t.Errorf("jsonObjectEnd(%q) = %d, %v; want %d, %v", test.in, end, ok, test.want, test.ok)
+		}
+	}
+}
+
+func TestDeckPreviewStreamEmitsSlidesWhileStreaming(t *testing.T) {
+	board := map[string]any{
+		"type": "excalidraw",
+		"elements": []any{
+			map[string]any{"id": "a", "type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100},
+			map[string]any{"id": "b", "type": "rectangle", "x": 300, "y": 0, "width": 100, "height": 100},
+		},
+	}
+	var drafts [][]aiSlideSpec
+	stream := &deckPreviewStream{
+		board: canvasDeckBoard([]byte(mustMarshal(t, board))),
+		push:  func(slides []aiSlideSpec) { drafts = append(drafts, slides) },
+	}
+	arguments := `{"expectedFilename":"board.excalidraw","slides":[{"name":"One","elementIds":["a"]},` +
+		`{"name":"Two","elementIds":["b"]},{"name":"Ghost","elementIds":["missing"]}]}`
+	// The model streams tool arguments in ragged pieces, not whole objects.
+	for index := 0; index < len(arguments); index += 7 {
+		end := min(index+7, len(arguments))
+		stream.feed(arguments[index:end])
+	}
+	if len(drafts) < 2 {
+		t.Fatalf("pushed %d drafts, want a draft per finished slide", len(drafts))
+	}
+	last := drafts[len(drafts)-1]
+	if len(last) != 2 {
+		t.Fatalf("final draft = %#v, want the two slides that resolve", last)
+	}
+	if last[0].Name != "One" || last[0].Region == nil || last[0].ElementIDs != nil {
+		t.Errorf("first draft slide = %#v, want a resolved region", last[0])
+	}
+	if last[1].Region == nil || last[1].Region.Width <= 0 {
+		t.Errorf("second draft slide = %#v, want a resolved region", last[1])
+	}
+}
+
+func TestDeckSummary(t *testing.T) {
+	if got := deckSummary(1); !strings.Contains(got, "Built 1 slide ") {
+		t.Errorf("deckSummary(1) = %q", got)
+	}
+	if got := deckSummary(9); !strings.Contains(got, "Built 9 slides ") {
+		t.Errorf("deckSummary(9) = %q", got)
+	}
 }
 
 func mustMarshal(t *testing.T, value any) string {

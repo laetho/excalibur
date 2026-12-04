@@ -564,10 +564,10 @@ Diagrams: when the user asks for a diagram, pick the fitting form - flowchart fo
 Presentations: the board can carry a slide deck that the Slides presenter walks through. get_canvas_file reports it as slides (ids, titles, camera anchors) plus bounds, the rectangle that holds the whole board; apply_slides replaces the deck.
 
 Deck procedure, which you follow every time a turn asks for a presentation (including when the request comes from the Slides panel's Generate with Merlin button):
-1. Call get_canvas_file once.
+1. Call get_canvas_file once. In a deck turn the board arrives flat - id, type, text, and geometry only - so group by what the text says and where the elements sit.
 2. Group the elements into the ideas the audience should see, in reading order (top to bottom, left to right), one idea per slide, and give every slide a short title.
 3. Call apply_slides once with the whole deck. Frame each new slide with the ids of the elements that carry its idea (elementIds); the presenter fits their bounding box, so you never need coordinates. Use region only for the opening overview (bounds) or for an empty area of the board.
-4. Reply with one or two sentences about the deck you built: no coordinates, no ids, no slide-by-slide script.
+4. The panel reports the deck itself, so no closing description is needed; if you write one anyway, keep it to two sentences with no coordinates, no ids, and no slide-by-slide script.
 Aim for 6-12 slides, and never more than 60. When the board already has a deck, keep the slides that belong in the new one by id instead of dropping them, and keep each kept slide's framing rather than reframing it. Do not edit elements, do not call apply_slides twice with the same deck, and do not ask a clarifying question: pick the deck you would present.
 
 Style: the chat is a narrow side panel, so never send prose walls.
@@ -638,10 +638,20 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 			break
 		}
 	}
+	// A deck turn only reads and writes slides. It gets the flat board view and a
+	// two-tool schema, and it answers from the harness instead of spending a third
+	// request asking the model to describe the deck it just built.
+	deckTurn := presentationRequested && !editRequested
+	tools := aiTools()
+	if deckTurn {
+		tools = []any{canvasTool, slidesToolDefinition}
+	}
 	canvasInspected := false
 	canvasEdited := false
 	canvasOmitted := false
 	slidesApplied := false
+	slidesBuilt := 0
+	var boardData []byte
 	emitDelta := func(kind aiStreamKind, delta string) {
 		if delta != "" && requestID != "" {
 			a.emit("ai:stream", map[string]string{"requestId": requestID, "kind": string(kind), "delta": delta})
@@ -678,7 +688,20 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 				emitDelta(kind, delta)
 			}
 		}
-		message, err := requestAIWithToolChoiceStream(client, endpoint, config, messages, aiTools(), toolChoice, onDelta)
+		// A deck turn shows slides while the model is still writing the rest of the
+		// deck: the streamed tool arguments are parsed as they arrive and each
+		// finished slide is pushed to the panel as a draft.
+		var preview *deckPreviewStream
+		streamTool := func(name, fragment string) {
+			if !deckTurn || (name != "" && name != slidesToolName) {
+				return
+			}
+			if preview == nil {
+				preview = newDeckPreviewStream(a, boardID, boardData)
+			}
+			preview.feed(fragment)
+		}
+		message, err := requestAIWithToolChoiceStream(client, endpoint, config, messages, tools, toolChoice, onDelta, streamTool)
 		if err != nil {
 			return "", err
 		}
@@ -722,7 +745,7 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 			switch call.Function.Name {
 			case canvasToolName:
 				emitStatus("Reading the board")
-				result, omitted, err = a.canvasFileForAI(boardID)
+				result, boardData, omitted, err = a.canvasFileForAI(boardID, deckTurn)
 				if errors.Is(err, errAIChatBoardChanged) {
 					return "", err
 				}
@@ -762,7 +785,7 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 					err = errors.New("inspect the current board with get_canvas_file before building a slide deck")
 				} else {
 					emitStatus("Building the deck")
-					result, err = a.applySlidesForAI(boardID, call.Function.Arguments)
+					result, slidesBuilt, err = a.applySlidesForAI(boardID, call.Function.Arguments)
 					if err != nil && !errors.Is(err, errAIChatBoardChanged) {
 						emitStatus("Retrying the deck")
 					}
@@ -780,6 +803,11 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 				result = fmt.Sprintf(`{"error":"unsupported tool %q"}`, call.Function.Name)
 			}
 			messages = append(messages, openAIMessage{Role: "tool", ToolCallID: call.ID, Content: result})
+		}
+		// The deck is saved and the panel already lists it, so another round would
+		// only buy a sentence about work the user can see.
+		if deckTurn && slidesApplied {
+			return deckSummary(slidesBuilt), nil
 		}
 	}
 	if !canvasInspected {
@@ -799,7 +827,7 @@ func (a *App) AIChat(history []AIChatMessage, model, requestID, boardID string, 
 		Role:    "system",
 		Content: fmt.Sprintf("The canvas tool budget of %d rounds is exhausted. Do not request more tools. Briefly summarize the work completed so far and any remaining work.", maxAIToolRounds),
 	})
-	message, err := requestAIWithToolChoiceStream(client, endpoint, config, messages, nil, nil, emitDelta)
+	message, err := requestAIWithToolChoiceStream(client, endpoint, config, messages, nil, nil, emitDelta, nil)
 	if err != nil {
 		return "", err
 	}
@@ -868,10 +896,10 @@ func requestAIWithTools(client *http.Client, endpoint string, config AIConfig, m
 }
 
 func requestAIWithToolChoice(client *http.Client, endpoint string, config AIConfig, messages []openAIMessage, tools []any, toolChoice any) (openAIMessage, error) {
-	return requestAIWithToolChoiceStream(client, endpoint, config, messages, tools, toolChoice, nil)
+	return requestAIWithToolChoiceStream(client, endpoint, config, messages, tools, toolChoice, nil, nil)
 }
 
-func requestAIWithToolChoiceStream(client *http.Client, endpoint string, config AIConfig, messages []openAIMessage, tools []any, toolChoice any, onDelta func(aiStreamKind, string)) (openAIMessage, error) {
+func requestAIWithToolChoiceStream(client *http.Client, endpoint string, config AIConfig, messages []openAIMessage, tools []any, toolChoice any, onDelta func(aiStreamKind, string), onTool func(string, string)) (openAIMessage, error) {
 	var chatTemplateKwargs map[string]bool
 	if config.EnableThinking {
 		chatTemplateKwargs = map[string]bool{"enable_thinking": true}
@@ -900,7 +928,7 @@ func requestAIWithToolChoiceStream(client *http.Client, endpoint string, config 
 	response.Body = newSlidingTimeoutBody(response.Body, aiResponseIdleTimeout)
 	defer response.Body.Close()
 	if response.StatusCode >= 200 && response.StatusCode < 300 && strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
-		return decodeAIStream(response.Body, onDelta)
+		return decodeAIStream(response.Body, onDelta, onTool)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
 	if err != nil {
@@ -937,7 +965,7 @@ func requestAIWithToolChoiceStream(client *http.Client, endpoint string, config 
 	return result.Choices[0].Message, nil
 }
 
-func decodeAIStream(reader io.Reader, onDelta func(aiStreamKind, string)) (openAIMessage, error) {
+func decodeAIStream(reader io.Reader, onDelta func(aiStreamKind, string), onTool func(string, string)) (openAIMessage, error) {
 	message := openAIMessage{Role: "assistant"}
 	var content strings.Builder
 	toolCalls := make(map[int]*openAIToolCall)
@@ -1033,6 +1061,9 @@ func decodeAIStream(reader io.Reader, onDelta func(aiStreamKind, string)) (openA
 				call.Type += delta.Type
 				call.Function.Name += delta.Function.Name
 				call.Function.Arguments += delta.Function.Arguments
+				if onTool != nil && delta.Function.Arguments != "" {
+					onTool(call.Function.Name, delta.Function.Arguments)
+				}
 			}
 		}
 	}
@@ -1176,18 +1207,18 @@ func boundedResponseMessage(body []byte) string {
 	return message
 }
 
-func (a *App) canvasFileForAI(boardID string) (string, bool, error) {
+func (a *App) canvasFileForAI(boardID string, flat bool) (string, []byte, bool, error) {
 	name, data, err := a.canvasDataForAI(boardID)
 	if err != nil {
-		return "", false, err
+		return "", nil, false, err
 	}
-	content, omitted := canvasContextDocument(data)
+	content, omitted := canvasContextDocument(data, flat)
 	encoded, err := json.Marshal(map[string]any{
 		"filename": name,
 		"mimeType": "application/vnd.excalidraw+json",
 		"content":  content,
 	})
-	return string(encoded), omitted, err
+	return string(encoded), data, omitted, err
 }
 
 // canvasContextDocument renders the open board for the model. The board file can
@@ -1196,7 +1227,7 @@ func (a *App) canvasFileForAI(boardID string) (string, bool, error) {
 // payloads and per-element bookkeeping are dropped and the rest is fitted to
 // maxCanvasContextBytes. The second result reports whether elements had to be
 // left out.
-func canvasContextDocument(data []byte) (any, bool) {
+func canvasContextDocument(data []byte, flat bool) (any, bool) {
 	var scene map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
@@ -1224,8 +1255,14 @@ func canvasContextDocument(data []byte) (any, bool) {
 		return canvasContextText(string(data)), false
 	}
 	// Prefer the full element model. A board too large for that degrades to
-	// identity, geometry, and text, and finally to as many elements as fit.
+	// identity, geometry, and text, and finally to as many elements as fit. A
+	// deck turn starts flat: framing a slide needs element ids and geometry, not
+	// styles, bindings, or point lists, and the flat view is several times
+	// smaller, which is most of the time a deck takes to build.
 	levels := canvasContextLevels()
+	if flat {
+		levels = levels[len(levels)-1:]
+	}
 	for index, level := range levels {
 		delete(document, "omittedElements")
 		delete(document, "omittedByType")
@@ -1301,9 +1338,17 @@ func canvasContextLevels() []canvasContextLevel {
 	outline := func(element map[string]any) map[string]any {
 		compact := make(map[string]any, 9)
 		for _, key := range []string{"id", "type", "x", "y", "width", "height", "text", "containerId", "fileId"} {
-			if value, ok := element[key]; ok {
-				compact[key] = value
+			value, ok := element[key]
+			if !ok || value == nil {
+				continue
 			}
+			// Whole scene units: a coordinate with twelve decimals is noise for
+			// both the model and the bytes it costs to send.
+			if number, isNumber := jsonFloat(value); isNumber {
+				compact[key] = math.Round(number)
+				continue
+			}
+			compact[key] = value
 		}
 		if text, ok := compact["text"].(string); ok {
 			compact["text"] = truncateCanvasText(text, 320)
@@ -1594,24 +1639,24 @@ func (a *App) canvasDataForAI(boardID string) (string, []byte, error) {
 // owns the anchors - they live in React state and inside the saved JSON - so the
 // backend validates and emits, and the canvas turns regions into camera anchors
 // with its live viewport size and saves the deck through its normal path.
-func (a *App) applySlidesForAI(boardID, arguments string) (string, error) {
+func (a *App) applySlidesForAI(boardID, arguments string) (string, int, error) {
 	if len(arguments) > maxSlideArguments {
-		return "", errors.New("slide deck request is too large")
+		return "", 0, errors.New("slide deck request is too large")
 	}
 	name, data, err := a.canvasDataForAI(boardID)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	deck, err := parseAISlideDeck(arguments)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if deck.ExpectedFilename != name {
-		return "", errors.New("the open canvas changed; call get_canvas_file again before building slides")
+		return "", 0, errors.New("the open canvas changed; call get_canvas_file again before building slides")
 	}
 	board := canvasDeckBoard(data)
 	if err := deck.validate(board); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	deck.resolve(board)
 	a.emit("canvas:ai-slides", map[string]any{"boardId": boardID, "slides": deck.Slides})
@@ -1620,7 +1665,131 @@ func (a *App) applySlidesForAI(boardID, arguments string) (string, error) {
 		"slides": len(deck.Slides),
 		"note":   "the deck is saved; the Slides panel lists it and Present walks through it",
 	})
-	return string(encoded), err
+	return string(encoded), len(deck.Slides), err
+}
+
+// deckPreviewStream parses the streamed apply_slides arguments so the panel can
+// show slides while the model is still writing the rest of the deck. Model output
+// is a growing JSON string, so it keeps the unconsumed tail and emits every slide
+// object that has arrived complete.
+type deckPreviewStream struct {
+	board   deckBoard
+	push    func(slides []aiSlideSpec)
+	rest    string
+	started bool
+	slides  []aiSlideSpec
+	emitted int
+}
+
+func newDeckPreviewStream(app *App, boardID string, data []byte) *deckPreviewStream {
+	stream := &deckPreviewStream{board: canvasDeckBoard(data)}
+	stream.push = func(slides []aiSlideSpec) {
+		app.emit("canvas:ai-slides", map[string]any{"boardId": boardID, "slides": slides, "preview": true})
+	}
+	return stream
+}
+
+func (p *deckPreviewStream) feed(fragment string) {
+	if p == nil || fragment == "" {
+		return
+	}
+	p.rest += fragment
+	if !p.started {
+		key := strings.Index(p.rest, `"slides"`)
+		if key < 0 {
+			return
+		}
+		open := strings.IndexByte(p.rest[key:], '[')
+		if open < 0 {
+			return
+		}
+		p.rest = p.rest[key+open+1:]
+		p.started = true
+	}
+	for {
+		rest := strings.TrimLeft(p.rest, " \t\r\n,")
+		if !strings.HasPrefix(rest, "{") {
+			p.rest = rest
+			return
+		}
+		end, ok := jsonObjectEnd(rest)
+		if !ok {
+			p.rest = rest
+			return
+		}
+		var spec aiSlideSpec
+		if err := json.Unmarshal([]byte(rest[:end]), &spec); err == nil {
+			p.slides = append(p.slides, spec)
+			p.emit()
+		}
+		p.rest = rest[end:]
+	}
+}
+
+// emit resolves the slides that are valid on their own and pushes the draft deck
+// to the panel. A slide that is still half written, or that names elements the
+// board does not have, is simply not shown yet.
+func (p *deckPreviewStream) emit() {
+	draft := make([]aiSlideSpec, 0, len(p.slides))
+	for _, slide := range p.slides {
+		// The filename check belongs to the finished deck; a preview already holds
+		// the board it is framing.
+		one := aiSlideDeck{ExpectedFilename: "preview", Slides: []aiSlideSpec{slide}}
+		if err := one.validate(p.board); err != nil {
+			continue
+		}
+		one.resolve(p.board)
+		draft = append(draft, one.Slides[0])
+	}
+	if len(draft) == p.emitted {
+		return
+	}
+	p.emitted = len(draft)
+	p.push(draft)
+}
+
+// jsonObjectEnd reports the index just past the object that starts at the front of
+// s. A negative result means the object is still streaming in.
+func jsonObjectEnd(s string) (int, bool) {
+	depth := 0
+	inString := false
+	escaped := false
+	for index := 0; index < len(s); index++ {
+		character := s[index]
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case character == '\\':
+				escaped = true
+			case character == '"':
+				inString = false
+			}
+			continue
+		}
+		switch character {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return index + 1, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// deckSummary is the chat reply for a deck turn. The harness writes it instead of
+// asking the model to describe its own deck, which would cost another round trip
+// over the whole board.
+func deckSummary(count int) string {
+	if count == 1 {
+		return "Built 1 slide — press Present to walk through it."
+	}
+	return fmt.Sprintf("Built %d slides — press Present to walk through them.", count)
 }
 
 // parseAISlideDeck decodes the tool arguments strictly: the schema is closed, so

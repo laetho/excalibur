@@ -1086,9 +1086,22 @@ export default function Canvas({
     [flush, scheduleCollabSync],
   )
 
-  /** The IPC listener below outlives renders, so it reaches the setter through a ref. */
+  /**
+   * A deck is still streaming in: show the slides Merlin has finished so far
+   * without saving them. Persisting a half-built deck would replace the deck the
+   * user had if the turn dies midway; the validated deck arrives as a normal
+   * slides change right after.
+   */
+  const previewSlides = useCallback((next: SlideAnchor[]) => {
+    slidesRef.current = next
+    setSlides(next)
+  }, [])
+
+  /** The IPC listener below outlives renders, so it reaches the setters through refs. */
   const markSlidesChangedRef = useRef(markSlidesChanged)
   markSlidesChangedRef.current = markSlidesChanged
+  const previewSlidesRef = useRef(previewSlides)
+  previewSlidesRef.current = previewSlides
 
   /**
    * Excalidraw normally clears interaction flags on pointer-up. If a flag gets
@@ -1943,7 +1956,7 @@ export default function Canvas({
 	          instance.setToast({ message: 'Could not apply Merlin’s canvas update', duration: 5000, closable: true })
 	        }
 	      }),
-	      onAISlides((targetBoardId, requested) => {
+	      onAISlides((targetBoardId, requested, preview) => {
 	        if (targetBoardId !== boardIdRef.current) return
 	        const instance = api.current
 	        if (!instance) return
@@ -1965,6 +1978,13 @@ export default function Canvas({
 	          next.push(regionToAnchor(spec.region, width, height, viewId(), spec.name))
 	        }
 	        if (next.length === 0) return
+	        if (preview) {
+	          // Hold the slide ids steady while the deck streams in, so a row updates
+	          // in place instead of remounting every time another slide lands.
+	          const previous = slidesRef.current
+	          previewSlidesRef.current(next.map((slide, index) => (previous[index] ? { ...slide, id: previous[index].id } : slide)))
+	          return
+	        }
 	        markSlidesChangedRef.current(next)
 	        setSlidesOpenRequest((count) => count + 1)
 	        instance.setToast({

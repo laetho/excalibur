@@ -1565,12 +1565,58 @@ func TestOpenAIStreamingContent(t *testing.T) {
 				streamed.WriteString(delta)
 			}
 		},
+		nil,
 	)
 	if err != nil || message.Content != "Hello world" {
 		t.Fatalf("message = %#v, error = %v", message, err)
 	}
 	if streamed.String() != "Hello world" {
 		t.Fatalf("streamed content = %q", streamed.String())
+	}
+}
+
+func TestOpenAIStreamingToolCallFragments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "text/event-stream")
+		_, _ = writer.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"apply_slides\",\"arguments\":\"{\\\"slides\\\":[{\\\"name\\\":\\\"One\\\"}\",\"type\":\"function\"}}]}}]}\n\n"))
+		_, _ = writer.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\",{\\\"name\\\":\\\"Two\\\"}]}\"}}]}}]}\n\n"))
+		_, _ = writer.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	var fragments []string
+	message, err := requestAIWithToolChoiceStream(
+		server.Client(), server.URL, AIConfig{Model: "test-model"},
+		[]openAIMessage{{Role: "user", Content: "hi"}}, nil, nil, nil,
+		func(name, fragment string) {
+			if name != "apply_slides" {
+				t.Errorf("tool delta name = %q", name)
+			}
+			fragments = append(fragments, fragment)
+		},
+	)
+	if err != nil {
+		t.Fatalf("request error = %v", err)
+	}
+	if len(fragments) != 2 {
+		t.Fatalf("fragments = %#v, want one per streamed chunk", fragments)
+	}
+	if len(message.ToolCalls) != 1 || message.ToolCalls[0].Function.Name != "apply_slides" {
+		t.Fatalf("tool calls = %#v", message.ToolCalls)
+	}
+	if got := message.ToolCalls[0].Function.Arguments; got != fragments[0]+fragments[1] {
+		t.Fatalf("assembled arguments = %q, want the concatenated fragments", got)
+	}
+	var deck struct {
+		Slides []struct {
+			Name string `json:"name"`
+		} `json:"slides"`
+	}
+	if err := json.Unmarshal([]byte(message.ToolCalls[0].Function.Arguments), &deck); err != nil {
+		t.Fatalf("assembled arguments are not valid JSON: %v", err)
+	}
+	if len(deck.Slides) != 2 || deck.Slides[1].Name != "Two" {
+		t.Fatalf("deck = %#v", deck.Slides)
 	}
 }
 
@@ -1594,6 +1640,7 @@ func TestOpenAIStreamingThinking(t *testing.T) {
 				answer.WriteString(delta)
 			}
 		},
+		nil,
 	)
 	if err != nil || message.Content != "Done" {
 		t.Fatalf("message = %#v, error = %v", message, err)
@@ -1624,6 +1671,7 @@ func TestOpenAIStreamingContentThoughtChannel(t *testing.T) {
 				answer.WriteString(delta)
 			}
 		},
+		nil,
 	)
 	if err != nil || message.Content != "thought\nCheck the canvas" {
 		t.Fatalf("message = %#v, error = %v", message, err)

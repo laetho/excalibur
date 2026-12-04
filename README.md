@@ -96,6 +96,21 @@ path, so decks travel inside the file and sync to collaborators like any other
 scene data. A deck Merlin builds opens the Slides panel and raises a toast, so
 pressing Present is the only step left.
 
+Slides appear in the panel while Merlin is still writing them. The streamed
+`apply_slides` arguments are parsed as they arrive, and each slide that is
+complete and resolvable is shown as a draft, so a deck builds up in front of you
+instead of landing all at once. The draft is display state only: the deck is
+saved when it passes validation, which means a turn that dies midway cannot
+leave a half-built deck on the board.
+
+A deck turn is also the cheap case rather than the expensive one. It reads the
+board in a flat form (`id`, `type`, geometry rounded to whole scene units, text),
+because framing a slide needs no styles, bindings, or point lists: a 455-element,
+2.6 MB board that costs about 70k tokens as an edit view costs about 11k as a
+deck view. It advertises only the read and slide tools, and it ends as soon as
+the deck is saved, so the harness writes the reply itself instead of paying for
+another pass over the board to have the model describe its own deck.
+
 The read tool returns a compacted view of the board, not the file bytes. Image
 payloads in the `files` map are reduced to their id, mime type, and size, and
 Excalidraw's per-element bookkeeping (`seed`, `version`, `versionNonce`,
