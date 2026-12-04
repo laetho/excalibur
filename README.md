@@ -69,9 +69,9 @@ versions only carry a zoom: those fill the viewport at that zoom, which is what 
 box of `viewport size / zoom` means, and the first time one is edited it gets a
 real box.
 
-Rows stay quiet: the framing numbers sit behind a chevron and only the summary
-line shows, and moving a slide up or down the list animates the rows to their new
-places so a reorder reads as a move rather than a jump.
+Rows stay quiet: the framing numbers sit behind a chevron in the row's button
+strip, and moving a slide up or down the list animates the rows to their new places
+so a reorder reads as a move rather than a jump.
 
 The panel's **Transition** section decides how the presenter travels between
 slides. It is a cubic-bezier easing plus a duration in milliseconds, drawn as a

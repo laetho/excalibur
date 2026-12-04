@@ -3500,15 +3500,16 @@ body:has(.default-sidebar) .slides-toggle {
 .slides-row-buttons {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
 }
 
 .slides-row-buttons button {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -3565,45 +3566,19 @@ body:has(.default-sidebar) .slides-toggle {
   outline: none;
 }
 
-/* The framing values are reference material, so they collapse to one muted line
-   and the deck stays the thing the panel shows. */
-.slides-framing-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  margin-top: 6px;
-  padding: 2px 4px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.slides-framing-toggle > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.slides-framing-toggle svg {
-  width: 12px;
-  height: 12px;
-  margin-left: auto;
-  flex-shrink: 0;
+/* The framing values are reference material, so they stay folded away behind the
+   chevron beside the row's other buttons. */
+.slides-row-buttons button.slides-framing-toggle svg {
   transition: transform 150ms ease;
 }
 
-.slides-framing-toggle.open svg {
-  transform: rotate(180deg);
+.slides-row-buttons button.slides-framing-toggle.open,
+.slides-row-buttons button.slides-framing-toggle.open:hover {
+  color: var(--accent);
 }
 
-.slides-framing-toggle:hover {
-  background: var(--row-hover);
-  color: var(--text-primary);
+.slides-row-buttons button.slides-framing-toggle.open svg {
+  transform: rotate(180deg);
 }
 
 /* Transition editor: also a collapsed summary line, with the easing curve drawn

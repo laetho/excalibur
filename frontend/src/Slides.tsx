@@ -756,6 +756,16 @@ export default function Slides({
                       <div className="slides-row-buttons">
                         <button
                           type="button"
+                          className={`slides-framing-toggle${openFraming.has(anchor.id) ? ' open' : ''}`}
+                          title={`Framing · x ${formatCoord(anchor.x)} · y ${formatCoord(anchor.y)} · zoom ${formatZoom(anchor.zoom)}`}
+                          aria-label={`Framing details for slide ${index + 1}`}
+                          aria-expanded={openFraming.has(anchor.id)}
+                          onClick={() => toggleFraming(anchor.id)}
+                        >
+                          <ChevronDownIcon />
+                        </button>
+                        <button
+                          type="button"
                           className="slides-frame"
                           title="Adjust this slide's bounding box"
                           aria-label={`Adjust the bounding box of slide ${index + 1}`}
@@ -777,18 +787,6 @@ export default function Slides({
                         </button>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className={`slides-framing-toggle${openFraming.has(anchor.id) ? ' open' : ''}`}
-                      aria-expanded={openFraming.has(anchor.id)}
-                      title="Framing details"
-                      onClick={() => toggleFraming(anchor.id)}
-                    >
-                      <span>
-                        x {formatCoord(anchor.x)} · y {formatCoord(anchor.y)} · zoom {formatZoom(anchor.zoom)}
-                      </span>
-                      <ChevronDownIcon />
-                    </button>
                     {openFraming.has(anchor.id) && (
                     <div className="slides-coords">
                       <label>
