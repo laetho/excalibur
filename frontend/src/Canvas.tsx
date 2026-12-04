@@ -58,7 +58,7 @@ import { avatarImageUrl, isAvatarEmoji, peerColor } from './collabIdentity'
 import { RemoteCursors, type RemoteCursorData } from './RemoteCursors'
 import { cacheScene, dropScene, takeScene } from './sceneCache'
 import Slides from './Slides'
-import { injectSlides, readSlides, sameSlides, type SlideAnchor } from './slides'
+import { injectSlides, readSlides, sameSlides, type SlideAnchor } from './slideUtils'
 import { useToolbarRoom } from './toolbarRoom'
 
 const SAVE_DEBOUNCE_MS = 300

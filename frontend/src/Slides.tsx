@@ -4,7 +4,7 @@ import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Viewport } from './backend'
 import { ArrowUpIcon, CloseIcon, EyeIcon, PlayIcon, PlusIcon, SlidesIcon, StopIcon } from './icons'
-import { anchorToView, viewToAnchor, viewId, type SlideAnchor } from './slides'
+import { anchorToView, viewToAnchor, viewId, type SlideAnchor } from './slideUtils'
 
 const ANIMATE_MS = 380
 const easeOutCubic = (t: number) => 1 - (1 - t) ** 3
