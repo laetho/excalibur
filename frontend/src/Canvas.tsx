@@ -466,6 +466,13 @@ export default function Canvas({
    * elements, which shows up as a blank canvas that no replay ever refills.
    */
   const apiBoardKey = useRef<number | null>(null)
+  /**
+   * Monotonic counter for the mounted board's `key`. It lives on the component,
+   * not inside the `canvas:open` effect, so a re-run of that effect (which would
+   * reset a local `let`) can never hand two different boards the same key and
+   * leave Excalidraw showing the first board forever.
+   */
+  const boardOpenKey = useRef(0)
   /** When the current `canvas:open` arrived, and whether it was a warm reopen. */
   const openTiming = useRef<{ at: number; warm: boolean }>({ at: 0, warm: false })
   /** Immutable routing identity for the mounted collaboration session. */
@@ -1716,7 +1723,6 @@ export default function Canvas({
   }, [handleCollabEvent, markCollabSyncedIfComplete])
 
   useEffect(() => {
-    let key = 0
     const unlistens: Promise<() => void>[] = [
       onCanvasOpen(({ name, json, view, snapshotSequence, warm, documentId, sourceId, bucket }) => {
         openTiming.current = { at: performance.now(), warm: Boolean(warm) }
@@ -1762,7 +1768,7 @@ export default function Canvas({
               const warmSlides = readSlides(data)
               slidesRef.current = warmSlides
               setSlides(warmSlides)
-              setBoard({ name, data, key: ++key, library: library.current, snapshotSequence: cached.sequence, documentId, warm: true })
+              setBoard({ name, data, key: ++boardOpenKey.current, library: library.current, snapshotSequence: cached.sequence, documentId, warm: true })
               setPersistenceStatus('idle')
               boardNameRef.current = name
               lastVersion.current = null
@@ -1805,7 +1811,7 @@ export default function Canvas({
           const loadedSlides = readSlides(data)
           slidesRef.current = loadedSlides
           setSlides(loadedSlides)
-          setBoard({ name, data, key: ++key, library: library.current, snapshotSequence: snapshotSequence ?? '0', documentId })
+          setBoard({ name, data, key: ++boardOpenKey.current, library: library.current, snapshotSequence: snapshotSequence ?? '0', documentId })
           setPersistenceStatus('idle')
           boardNameRef.current = name
           lastVersion.current = null
@@ -2470,7 +2476,7 @@ export default function Canvas({
       )}
       {syncStatus && <PersistenceBadge status={syncStatus} onFitChange={setBadgeFits} />}
       <Slides
-        key={board.key}
+        key={`slides-${board.key}`}
         boardName={board.name}
         slides={slides}
         onChange={markSlidesChanged}
