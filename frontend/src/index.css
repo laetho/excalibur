@@ -3691,14 +3691,19 @@ body:has(.default-sidebar) .slides-toggle {
   background: var(--row-hover);
 }
 
-.slides-framing-confirm {
+/* The confirm action is the primary one, so it carries the accent fill. Scoped to
+   the actions row (.slides-framing-actions button is more specific than a bare
+   class) or the generic button rules win and it stays transparent. */
+.slides-framing-actions .slides-framing-confirm {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--accent-text);
 }
 
 .slides-framing-actions .slides-framing-confirm:hover {
+  border-color: var(--accent-strong);
   background: var(--accent-strong);
+  color: var(--accent-text);
 }
 
 .slides-framing-hint {
