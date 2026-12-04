@@ -252,6 +252,19 @@ export function SlidesIcon(props: IconProps) {
   )
 }
 
+/** Corner brackets around a frame: adjust a slide's bounding box. */
+export function FrameIcon(props: IconProps) {
+  return (
+    <Icon data-icon="frame" {...props}>
+      <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+      <path d="M16 3h3a2 2 0 0 1 2 2v3" />
+      <path d="M21 16v3a2 2 0 0 1-2 2h-3" />
+      <path d="M8 21H5a2 2 0 0 1-2-2v-3" />
+      <rect x="9" y="9" width="6" height="6" rx="1" />
+    </Icon>
+  )
+}
+
 /** A play triangle: enter the presenter. */
 export function PlayIcon(props: IconProps) {
   return (

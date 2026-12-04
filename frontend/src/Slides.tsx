@@ -1,12 +1,27 @@
 import { CaptureUpdateAction } from '@excalidraw/excalidraw'
 import type { AppState } from '@excalidraw/excalidraw/types'
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Viewport } from './backend'
-import { ArrowUpIcon, CloseIcon, EyeIcon, PlayIcon, PlusIcon, SlidesIcon, SparklesIcon, StopIcon } from './icons'
-import { anchorToView, viewToAnchor, viewId, type SlideAnchor } from './slideUtils'
+import { ArrowUpIcon, CloseIcon, EyeIcon, FrameIcon, PlayIcon, PlusIcon, SlidesIcon, SparklesIcon, StopIcon } from './icons'
+import {
+  anchorRect,
+  anchorToView,
+  boxToAnchor,
+  framingEditView,
+  viewToAnchor,
+  viewId,
+  type SlideAnchor,
+  type SlideRegion,
+} from './slideUtils'
 
 const ANIMATE_MS = 380
+/** The smallest framing box the editor allows, in screen pixels. */
+const MIN_FRAMING_PX = 32
+const FRAMING_HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const
+type FramingHandle = (typeof FRAMING_HANDLES)[number] | 'move'
+/** The box being dragged: the slide it belongs to plus its scene rectangle. */
+type Framing = { index: number; id: string; box: SlideRegion }
 const easeOutCubic = (t: number) => 1 - (1 - t) ** 3
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 
@@ -76,6 +91,11 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
   const currentRef = useRef(0)
   const rafRef = useRef(0)
   const restoreViewRef = useRef<Viewport | null>(null)
+  const [framingIndex, setFramingIndex] = useState<number | null>(null)
+  const framingRef = useRef<Framing | null>(null)
+  const overlayRef = useRef<HTMLDivElement | null>(null)
+  const framingBoxRef = useRef<HTMLDivElement | null>(null)
+  const panelRef = useRef<HTMLElement | null>(null)
 
   const stopAnimation = useCallback(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current)
@@ -119,6 +139,17 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
     [],
   )
 
+  /**
+   * The canvas width the panel leaves visible. The panel docks over the canvas it
+   * edits, so framing centred on the whole canvas would sit half under it.
+   */
+  const visibleWidth = useCallback((api: ExcalidrawImperativeAPI) => {
+    const s = api.getAppState()
+    const panel = panelRef.current
+    const covered = panel ? Math.max(0, s.offsetLeft + s.width - panel.getBoundingClientRect().left) : 0
+    return Math.max(240, s.width - covered)
+  }, [])
+
   const captureCurrent = useCallback(() => {
     const api = getApi()
     if (!api) return
@@ -159,9 +190,9 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
       const anchor = slidesRef.current[index]
       if (!anchor) return
       const s = api.getAppState()
-      animateCamera(api, anchorToView(anchor, s.width, s.height), false, rafRef)
+      animateCamera(api, anchorToView(anchor, visibleWidth(api), s.height), false, rafRef)
     },
-    [getApi, stopAnimation],
+    [getApi, stopAnimation, visibleWidth],
   )
 
   const goTo = useCallback(
@@ -205,6 +236,161 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
     setPresenting(false)
     onPresentRef.current(false)
   }, [getApi, stopAnimation])
+
+  const startFraming = useCallback(
+    (index: number) => {
+      const api = getApi()
+      const anchor = slidesRef.current[index]
+      if (!api || !anchor) return
+      const s = api.getAppState()
+      const box = anchorRect(anchor, s.width, s.height)
+      framingRef.current = { index, id: anchor.id, box }
+      setFramingIndex(index)
+      stopAnimation()
+      // Pull back from the slide, so the whole box and its handles are on screen.
+      animateCamera(api, framingEditView(box, visibleWidth(api), s.height), false, rafRef)
+    },
+    [getApi, stopAnimation, visibleWidth],
+  )
+
+  const confirmFraming = useCallback(() => {
+    const framing = framingRef.current
+    framingRef.current = null
+    setFramingIndex(null)
+    if (!framing) return
+    const api = getApi()
+    if (!api) return
+    const s = api.getAppState()
+    // Look the slide up by id: the deck can be reordered, or rebuilt by Merlin,
+    // while the box is open.
+    const index = slidesRef.current.findIndex((slide) => slide.id === framing.id)
+    if (index < 0) return
+    const next = slidesRef.current.map((slide, slot) => (slot === index ? boxToAnchor(slide, framing.box, s.width, s.height) : slide))
+    onChange(next)
+    stopAnimation()
+    animateCamera(api, anchorToView(next[index], visibleWidth(api), s.height), false, rafRef)
+  }, [getApi, onChange, stopAnimation, visibleWidth])
+
+  const cancelFraming = useCallback(() => {
+    const framing = framingRef.current
+    framingRef.current = null
+    setFramingIndex(null)
+    const api = getApi()
+    const anchor = framing ? slidesRef.current.find((slide) => slide.id === framing.id) : undefined
+    if (!api || !anchor) return
+    const s = api.getAppState()
+    stopAnimation()
+    animateCamera(api, anchorToView(anchor, visibleWidth(api), s.height), false, rafRef)
+  }, [getApi, stopAnimation, visibleWidth])
+
+  /** The keyboard listener outlives renders, so it reaches the handlers through refs. */
+  const confirmFramingRef = useRef(confirmFraming)
+  confirmFramingRef.current = confirmFraming
+  const cancelFramingRef = useRef(cancelFraming)
+  cancelFramingRef.current = cancelFraming
+
+  const startFramingDrag = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    const framing = framingRef.current
+    const api = getApiRef.current()
+    if (!framing || !api) return
+    event.preventDefault()
+    event.stopPropagation()
+    const handle = (event.currentTarget.dataset.handle ?? 'move') as FramingHandle
+    const zoom = api.getAppState().zoom.value
+    const startX = event.clientX
+    const startY = event.clientY
+    const origin = framing.box
+    // The minimum is a screen size, so the box stays grabbable at any zoom.
+    const minWidth = MIN_FRAMING_PX / zoom
+    const minHeight = MIN_FRAMING_PX / zoom
+    const apply = (box: SlideRegion) => {
+      const live = framingRef.current
+      if (live) framingRef.current = { ...live, box }
+    }
+    const onMove = (move: PointerEvent) => {
+      move.preventDefault()
+      const dx = (move.clientX - startX) / zoom
+      const dy = (move.clientY - startY) / zoom
+      if (handle === 'move') {
+        apply({ x: origin.x + dx, y: origin.y + dy, width: origin.width, height: origin.height })
+        return
+      }
+      let left = origin.x
+      let top = origin.y
+      let right = origin.x + origin.width
+      let bottom = origin.y + origin.height
+      if (handle.includes('w')) left = Math.min(left + dx, right - minWidth)
+      if (handle.includes('e')) right = Math.max(right + dx, left + minWidth)
+      if (handle.includes('n')) top = Math.min(top + dy, bottom - minHeight)
+      if (handle.includes('s')) bottom = Math.max(bottom + dy, top + minHeight)
+      apply({ x: left, y: top, width: right - left, height: bottom - top })
+    }
+    const onEnd = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onEnd)
+      window.removeEventListener('pointercancel', onEnd)
+    }
+    window.addEventListener('pointermove', onMove, { passive: false })
+    window.addEventListener('pointerup', onEnd)
+    window.addEventListener('pointercancel', onEnd)
+  }, [])
+
+  // The framing box is a scene rectangle, so it has to follow the live camera:
+  // panning or zooming under the overlay moves it, and a drag only touches the
+  // ref, which keeps React from re-rendering on every pointer move. Layout
+  // effect, so the box is placed before the browser paints it.
+  useLayoutEffect(() => {
+    if (framingIndex === null) return
+    let frame = 0
+    const paint = () => {
+      const api = getApiRef.current()
+      const overlay = overlayRef.current
+      if (!api || !overlay) return
+      const s = api.getAppState()
+      overlay.style.left = `${s.offsetLeft}px`
+      overlay.style.top = `${s.offsetTop}px`
+      overlay.style.width = `${s.width}px`
+      overlay.style.height = `${s.height}px`
+      // Centre the confirm bar in the part of the canvas the panel leaves visible.
+      overlay.style.setProperty('--framing-covered', `${s.width - visibleWidth(api)}px`)
+      const box = framingRef.current?.box
+      const element = framingBoxRef.current
+      if (!box || !element) return
+      element.style.transform = `translate3d(${(box.x + s.scrollX) * s.zoom.value}px, ${(box.y + s.scrollY) * s.zoom.value}px, 0)`
+      element.style.width = `${box.width * s.zoom.value}px`
+      element.style.height = `${box.height * s.zoom.value}px`
+    }
+    const tick = () => {
+      paint()
+      frame = requestAnimationFrame(tick)
+    }
+    paint()
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [framingIndex, visibleWidth])
+
+  // Enter saves the framing, Escape drops it - both from anywhere, so the user
+  // never has to find the confirm button with the pointer still on a handle.
+  useEffect(() => {
+    if (framingIndex === null) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' && event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.key === 'Enter') confirmFramingRef.current()
+      else cancelFramingRef.current()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [framingIndex])
+
+  // A deck rebuilt by Merlin can arrive under an open editor, so drop a box whose
+  // slide is gone.
+  useEffect(() => {
+    const framing = framingRef.current
+    if (!framing) return
+    if (!slides.some((slide) => slide.id === framing.id)) cancelFramingRef.current()
+  }, [slides])
 
   // Safety net: if the underlying canvas disappears while presenting (board
   // switched or the keyed Excalidraw remounted), fall out of present mode.
@@ -270,7 +456,7 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
           {/* Right-docked editor panel. Mounted only while open, so a closed
               panel can never sit over the canvas or intercept clicks. */}
           {open && (
-            <aside className="slides-panel open">
+            <aside className="slides-panel open" ref={panelRef}>
             <div className="slides-header">
               <span className="slides-badge">
                 <SlidesIcon />
@@ -279,7 +465,15 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
                 <h2>Slides</h2>
                 <p>{boardName}</p>
               </div>
-              <button type="button" className="slides-close" onClick={() => setOpen(false)} aria-label="Close">
+              <button
+                type="button"
+                className="slides-close"
+                onClick={() => {
+                  cancelFraming()
+                  setOpen(false)
+                }}
+                aria-label="Close"
+              >
                 <CloseIcon />
               </button>
             </div>
@@ -320,6 +514,15 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
                         onChange={(event) => updateAnchor(index, { name: event.target.value })}
                       />
                       <div className="slides-row-buttons">
+                        <button
+                          type="button"
+                          className="slides-frame"
+                          title="Adjust this slide's bounding box"
+                          aria-label={`Adjust the bounding box of slide ${index + 1}`}
+                          onClick={() => startFraming(index)}
+                        >
+                          <FrameIcon />
+                        </button>
                         <button type="button" title="Look at this slide" onClick={() => jumpTo(index)}>
                           <EyeIcon />
                         </button>
@@ -360,7 +563,11 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
                           value={Number.isFinite(anchor.zoom) ? anchor.zoom : ''}
                           onChange={(event) => {
                             const zoom = Number(event.target.value)
-                            updateAnchor(index, { zoom: Number.isFinite(zoom) && zoom > 0 ? zoom : anchor.zoom })
+                            if (!Number.isFinite(zoom) || zoom <= 0) return
+                            // Zoom is the box fitted to the canvas, so typing one
+                            // resizes the box instead of leaving the two disagreeing.
+                            const s = getApi()?.getAppState()
+                            updateAnchor(index, s ? { zoom, width: s.width / zoom, height: s.height / zoom } : { zoom })
                           }}
                         />
                       </label>
@@ -372,6 +579,37 @@ export default function Slides({ boardName, slides, openRequest = 0, onChange, o
               <p className="slides-empty">No slides yet. Move the canvas and press “Capture view”.</p>
             )}
           </aside>
+          )}
+
+          {/* Framing editor: a purple box over the slide's scene rectangle, with
+              the confirm bar at the bottom of the canvas. */}
+          {framingIndex !== null && (
+            <div className="slides-framing" ref={overlayRef}>
+              <div className="slides-framing-box" ref={framingBoxRef} data-handle="move" onPointerDown={startFramingDrag}>
+                <span className="slides-framing-tag">Slide {framingIndex + 1}</span>
+                {FRAMING_HANDLES.map((handle) => (
+                  <span
+                    key={handle}
+                    className={`slides-framing-handle ${handle}`}
+                    data-handle={handle}
+                    onPointerDown={startFramingDrag}
+                  />
+                ))}
+              </div>
+              <div className="slides-framing-bar">
+                <p className="slides-framing-label">Drag the purple box to frame slide {framingIndex + 1}</p>
+                <div className="slides-framing-actions">
+                  <button type="button" className="slides-framing-cancel" onClick={cancelFraming}>
+                    Cancel
+                  </button>
+                  <button type="button" className="slides-framing-confirm" onClick={confirmFraming}>
+                    <FrameIcon />
+                    <span>Save framing</span>
+                  </button>
+                </div>
+                <p className="slides-framing-hint">Enter to save · Esc to cancel</p>
+              </div>
+            </div>
           )}
         </>
       )}

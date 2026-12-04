@@ -55,6 +55,28 @@ Set `EXCALIBUR_DEV_NATS_PORT` to use another development port. The former
 `EXCALIWAILS_DEV_NATS_PORT` name remains supported for compatibility.
 `task run` also starts or reuses this server while running the built application.
 
+## Slides
+
+The Slides panel turns a board into a presentation. **Capture view** stores the
+current camera as a slide; **Present** walks the deck with the arrow keys, space,
+and Escape. Slides are saved inside the board file (`excalibur.slides`), so they
+travel with it and sync to collaborators like any other scene data.
+
+A slide stores the scene box it shows (centre plus size), not a scroll offset, so
+framing survives a window resize and the presenter always shows the whole box,
+letterboxed when the window has a different shape. Anchors written by earlier
+versions only carry a zoom: those fill the viewport at that zoom, which is what a
+box of `viewport size / zoom` means, and the first time one is edited it gets a
+real box.
+
+Each row in the panel has a frame button that opens the framing editor for that
+slide: the camera pulls back a little and a purple bounding box appears over the
+region the slide shows. Drag the box or its eight handles to reframe, then save
+with the button at the bottom of the canvas or with Enter; Escape (or closing the
+panel) drops the change and returns to the slide as it was. The box follows the
+canvas if you pan or zoom while editing, and the editor never touches the undo
+stack, so reframing a slide is not a drawing edit.
+
 ## Merlin assistant
 
 Enable Merlin in Settings and configure the URL and model for your

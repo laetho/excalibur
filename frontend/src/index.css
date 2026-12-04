@@ -43,6 +43,9 @@ body,
   --thumbnail-border: rgba(0, 0, 0, 0.15);
   --divider: rgba(0, 0, 0, 0.13); /* 1.35 */
   --switch-off: rgba(0, 0, 0, 0.32); /* the off track of a switch, clearly darker than a field */
+  /* The slide framing box: purple so it never reads as a selection or a shape. */
+  --frame-purple: #7048e8;
+  --frame-purple-soft: rgba(112, 72, 232, 0.12);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -74,6 +77,8 @@ body,
     --thumbnail-border: rgba(255, 255, 255, 0.2);
     --divider: hsl(245, 9%, 26%); /* 1.45 */
     --switch-off: hsl(240, 7%, 8%);
+    --frame-purple: #9775fa;
+    --frame-purple-soft: rgba(151, 117, 250, 0.16);
   }
 }
 
@@ -3565,6 +3570,141 @@ body:has(.default-sidebar) .slides-toggle {
   font-size: 13px;
   color: var(--text-secondary);
   text-align: center;
+}
+
+.slides-row-buttons button.slides-frame:hover:not(:disabled) {
+  background: var(--frame-purple-soft);
+  color: var(--frame-purple);
+}
+
+/* Framing editor: the slide's scene box drawn over the canvas while the user
+   drags it. The overlay is sized from the live camera, so everything inside it
+   is positioned from that origin: only the box and the bar take pointer events,
+   and the rest pans the canvas as usual. */
+.slides-framing {
+  position: fixed;
+  /* Above Excalidraw's islands so handles are never blocked, below the panel that
+     opened the editor (90) and the context menu (120). */
+  z-index: 8;
+  pointer-events: none;
+}
+
+.slides-framing-box {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border: 2px solid var(--frame-purple);
+  border-radius: 3px;
+  background: var(--frame-purple-soft);
+  cursor: move;
+  pointer-events: auto;
+  touch-action: none;
+  /* Handles are positioned against the border edge, so the box must not clip. */
+  overflow: visible;
+}
+
+.slides-framing-tag {
+  position: absolute;
+  left: 0;
+  top: -24px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--frame-purple);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.slides-framing-handle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--frame-purple);
+  border-radius: 4px;
+  background: var(--sidebar-bg);
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.slides-framing-handle.nw { left: -8px; top: -8px; cursor: nwse-resize; }
+.slides-framing-handle.n { left: calc(50% - 7px); top: -8px; cursor: ns-resize; }
+.slides-framing-handle.ne { right: -8px; top: -8px; cursor: nesw-resize; }
+.slides-framing-handle.e { right: -8px; top: calc(50% - 7px); cursor: ew-resize; }
+.slides-framing-handle.se { right: -8px; bottom: -8px; cursor: nwse-resize; }
+.slides-framing-handle.s { left: calc(50% - 7px); bottom: -8px; cursor: ns-resize; }
+.slides-framing-handle.sw { left: -8px; bottom: -8px; cursor: nesw-resize; }
+.slides-framing-handle.w { left: -8px; top: calc(50% - 7px); cursor: ew-resize; }
+
+.slides-framing-bar {
+  position: absolute;
+  left: calc((100% - var(--framing-covered, 0px)) / 2);
+  bottom: 20px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--sidebar-bg) 94%, transparent);
+  box-shadow: var(--modal-shadow);
+  pointer-events: auto;
+  text-align: center;
+}
+
+.slides-framing-label {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.slides-framing-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.slides-framing-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.slides-framing-actions svg {
+  width: 14px;
+  height: 14px;
+}
+
+.slides-framing-actions button:hover {
+  background: var(--row-hover);
+}
+
+.slides-framing-confirm {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.slides-framing-actions .slides-framing-confirm:hover {
+  background: var(--accent-strong);
+}
+
+.slides-framing-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 /* Full-canvas presenter: transparent so the drawing shows through; only the

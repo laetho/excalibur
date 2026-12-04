@@ -8,16 +8,31 @@
  * exactly like the existing `collaboration` key. That keeps Excalidraw's own
  * parse/save path untouched while the anchors travel with the board file.
  *
- * An anchor is a scene-space focus point + a zoom, NOT a raw scroll offset.
- * Framing a point survives a window resize, whereas a scroll offset does not:
+ * An anchor is a scene-space box (centre + size) and NOT a raw scroll offset.
+ * Framing a box survives a window resize, whereas a scroll offset does not:
  *   screenX = (sceneX + scrollX) * zoom   =>  sceneX = screenX / zoom - scrollX
  * so the scene point at the viewport centre is `width/(2*zoom) - scrollX`.
+ *
+ * The box is what the slide shows. `zoom` is the zoom that fits it and is kept
+ * for anchors written before boxes existed; those fill the viewport, which is
+ * exactly what a box of `viewport size / zoom` means.
  */
 import { CaptureUpdateAction } from '@excalidraw/excalidraw'
 import type { AppState } from '@excalidraw/excalidraw/types'
 import type { Viewport } from './backend'
 
-export type SlideAnchor = { id: string; x: number; y: number; zoom: number; name?: string }
+export type SlideAnchor = {
+  id: string
+  /** Scene-space centre of the framed box. */
+  x: number
+  y: number
+  /** Zoom that fits the box; the whole framing for anchors without a size. */
+  zoom: number
+  /** Framed box in scene units; absent on anchors captured before boxes. */
+  width?: number
+  height?: number
+  name?: string
+}
 export type SlidesData = { slides?: SlideAnchor[] }
 /** The top-level app-owned node on the serialized board JSON. */
 export type ExcaliburWire = { excalibur?: SlidesData }
@@ -26,7 +41,12 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
-/** Validates one anchor (finite numbers, zoom > 0, printable name). */
+/** A box side is only meaningful when it is a positive finite number. */
+function isBoxSide(value: unknown): value is number {
+  return isFiniteNumber(value) && value > 0
+}
+
+/** Validates one anchor (finite numbers, zoom > 0, sane box, printable name). */
 export function isSlideAnchor(value: unknown): value is SlideAnchor {
   const a = value as SlideAnchor | null | undefined
   return (
@@ -37,6 +57,8 @@ export function isSlideAnchor(value: unknown): value is SlideAnchor {
     isFiniteNumber(a.y) &&
     isFiniteNumber(a.zoom) &&
     a.zoom > 0 &&
+    (a.width === undefined || isBoxSide(a.width)) &&
+    (a.height === undefined || isBoxSide(a.height)) &&
     (a.name === undefined || typeof a.name === 'string')
   )
 }
@@ -54,9 +76,15 @@ export function readSlides(data: unknown): SlideAnchor[] {
  */
 export function injectSlides(json: string, slides: SlideAnchor[]): string {
   const data = JSON.parse(json) as Record<string, unknown>
-  const next = slides.map(({ id, x, y, zoom, name }) =>
-    ({ id, x, y, zoom, ...(name ? { name } : {}) }),
-  )
+  const next = slides.map(({ id, x, y, zoom, width, height, name }) => ({
+    id,
+    x,
+    y,
+    zoom,
+    ...(isBoxSide(width) ? { width } : {}),
+    ...(isBoxSide(height) ? { height } : {}),
+    ...(name ? { name } : {}),
+  }))
   if (next.length === 0) {
     if ('excalibur' in data) delete data.excalibur
     return JSON.stringify(data)
@@ -70,14 +98,35 @@ export function viewId(): string {
   return `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`
 }
 
-/** The viewport that frames a scene point, given the live canvas size. */
+/**
+ * The scene box a slide shows on a canvas of this size. An anchor without a size
+ * fills the viewport at its zoom, which is how anchors were stored before the
+ * framing box became adjustable.
+ */
+export function anchorRect(anchor: SlideAnchor, width: number, height: number): SlideRegion {
+  const boxWidth = isBoxSide(anchor.width) ? anchor.width : width > 0 && anchor.zoom > 0 ? width / anchor.zoom : 0
+  const boxHeight = isBoxSide(anchor.height) ? anchor.height : height > 0 && anchor.zoom > 0 ? height / anchor.zoom : 0
+  return { x: anchor.x - boxWidth / 2, y: anchor.y - boxHeight / 2, width: boxWidth, height: boxHeight }
+}
+
+/** The viewport that shows a whole box centred in a canvas of this size. */
 export function anchorToView(anchor: SlideAnchor, width: number, height: number): Viewport {
-  return { scrollX: width / (2 * anchor.zoom) - anchor.x, scrollY: height / (2 * anchor.zoom) - anchor.y, zoom: anchor.zoom }
+  const hasBox = isBoxSide(anchor.width) && isBoxSide(anchor.height)
+  const zoom = hasBox ? fitZoom(anchorRect(anchor, width, height), width, height) : clampZoom(anchor.zoom)
+  return { scrollX: width / (2 * zoom) - anchor.x, scrollY: height / (2 * zoom) - anchor.y, zoom }
 }
 
 /** Capture the current viewport as a new anchor (an id is supplied by the caller). */
 export function viewToAnchor(view: Viewport, width: number, height: number, id = viewId()): SlideAnchor {
-  return { id, x: width / (2 * view.zoom) - view.scrollX, y: height / (2 * view.zoom) - view.scrollY, zoom: view.zoom }
+  const zoom = clampZoom(view.zoom)
+  return {
+    id,
+    x: width / (2 * zoom) - view.scrollX,
+    y: height / (2 * zoom) - view.scrollY,
+    zoom,
+    width: width / zoom,
+    height: height / zoom,
+  }
 }
 
 /** Excalidraw clamps its camera to these zoom limits. */
@@ -85,9 +134,44 @@ const MIN_ANCHOR_ZOOM = 0.1
 const MAX_ANCHOR_ZOOM = 30
 /** A little air around a framed region, so nothing is clipped at the viewport edge. */
 const FRAME_MARGIN = 1.12
+/** How far out the framing editor pulls back, so the whole box and its handles fit. */
+const FRAMING_ZOOM_OUT = 0.8
+
+function clampZoom(zoom: number): number {
+  return Math.min(MAX_ANCHOR_ZOOM, Math.max(MIN_ANCHOR_ZOOM, Number.isFinite(zoom) && zoom > 0 ? zoom : 1))
+}
 
 /** A scene-space rectangle a slide should show (how Merlin asks for a slide). */
 export type SlideRegion = { x: number; y: number; width: number; height: number }
+
+/** The zoom that fits a whole box in a canvas of this size, leaving no cropping. */
+export function fitZoom(box: SlideRegion, width: number, height: number): number {
+  const fitX = width > 0 && box.width > 0 ? width / box.width : Number.POSITIVE_INFINITY
+  const fitY = height > 0 && box.height > 0 ? height / box.height : Number.POSITIVE_INFINITY
+  const fit = Math.min(fitX, fitY)
+  return clampZoom(Number.isFinite(fit) ? fit : 1)
+}
+
+/**
+ * The view the framing editor opens on: the slide's box pulled back a little, so
+ * the whole bounding box and its resize handles sit inside the canvas.
+ */
+export function framingEditView(box: SlideRegion, width: number, height: number): Viewport {
+  const zoom = clampZoom(fitZoom(box, width, height) * FRAMING_ZOOM_OUT)
+  return { scrollX: width / (2 * zoom) - (box.x + box.width / 2), scrollY: height / (2 * zoom) - (box.y + box.height / 2), zoom }
+}
+
+/** The slide that frames an edited box: centre, size, and the fitting zoom. */
+export function boxToAnchor(anchor: SlideAnchor, box: SlideRegion, width: number, height: number): SlideAnchor {
+  return {
+    ...anchor,
+    x: box.x + box.width / 2,
+    y: box.y + box.height / 2,
+    width: box.width,
+    height: box.height,
+    zoom: fitZoom(box, width, height),
+  }
+}
 
 /**
  * Frame a scene rectangle in a canvas of this size. A region says what the
@@ -96,15 +180,19 @@ export type SlideRegion = { x: number; y: number; width: number; height: number 
  * survive a window resize for the same reason anchors do.
  */
 export function regionToAnchor(region: SlideRegion, width: number, height: number, id = viewId(), name?: string): SlideAnchor {
-  const fitX = width > 0 && region.width > 0 ? width / (region.width * FRAME_MARGIN) : Number.POSITIVE_INFINITY
-  const fitY = height > 0 && region.height > 0 ? height / (region.height * FRAME_MARGIN) : Number.POSITIVE_INFINITY
-  const fit = Math.min(fitX, fitY)
-  const zoom = Math.min(MAX_ANCHOR_ZOOM, Math.max(MIN_ANCHOR_ZOOM, Number.isFinite(fit) ? fit : 1))
+  const box = {
+    x: region.x - (region.width * (FRAME_MARGIN - 1)) / 2,
+    y: region.y - (region.height * (FRAME_MARGIN - 1)) / 2,
+    width: region.width * FRAME_MARGIN,
+    height: region.height * FRAME_MARGIN,
+  }
   return {
     id,
     x: region.x + region.width / 2,
     y: region.y + region.height / 2,
-    zoom,
+    zoom: fitZoom(box, width, height),
+    width: box.width,
+    height: box.height,
     ...(name ? { name } : {}),
   }
 }
@@ -115,7 +203,15 @@ export function sameSlides(a: SlideAnchor[], b: SlideAnchor[]): boolean {
   for (let i = 0; i < a.length; i++) {
     const left = a[i]
     const right = b[i]
-    if (left.id !== right.id || left.x !== right.x || left.y !== right.y || left.zoom !== right.zoom || (left.name ?? '') !== (right.name ?? '')) {
+    if (
+      left.id !== right.id ||
+      left.x !== right.x ||
+      left.y !== right.y ||
+      left.zoom !== right.zoom ||
+      (left.width ?? 0) !== (right.width ?? 0) ||
+      (left.height ?? 0) !== (right.height ?? 0) ||
+      (left.name ?? '') !== (right.name ?? '')
+    ) {
       return false
     }
   }
