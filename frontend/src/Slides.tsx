@@ -9,6 +9,7 @@ import {
   CloseIcon,
   EyeIcon,
   FrameIcon,
+  LaserIcon,
   PlayIcon,
   PlusIcon,
   SlidesIcon,
@@ -155,6 +156,8 @@ export default function Slides({
   const [open, setOpen] = useState(false)
   const [presenting, setPresenting] = useState(false)
   const [current, setCurrent] = useState(0)
+  /** Whether the local laser pointer is shown while presenting. */
+  const [laserOn, setLaserOn] = useState(true)
   const slidesRef = useRef(slides)
   slidesRef.current = slides
   const transitionRef = useRef(transition)
@@ -933,7 +936,7 @@ export default function Slides({
       {/* Full-canvas presenter overlay. */}
       {presenting && (
         <div className="slides-presenter" role="dialog" aria-modal="true" aria-label="Presenting slides">
-          <LaserPointer />
+          <LaserPointer enabled={laserOn} />
           <div className="slides-presenter-bar">
             <span className="slides-presenter-count">
               {current + 1} / {slides.length}
@@ -945,6 +948,16 @@ export default function Slides({
             </button>
             <button type="button" className="slides-nav" onClick={() => goTo(currentRef.current + 1)} disabled={current >= slides.length - 1} aria-label="Next slide">
               <ArrowUpIcon style={{ transform: 'rotate(90deg)' }} />
+            </button>
+            <button
+              type="button"
+              className={`slides-laser-toggle${laserOn ? ' active' : ''}`}
+              onClick={() => setLaserOn((on) => !on)}
+              title={laserOn ? 'Hide the laser pointer' : 'Show the laser pointer'}
+              aria-label={laserOn ? 'Hide the laser pointer' : 'Show the laser pointer'}
+              aria-pressed={laserOn}
+            >
+              <LaserIcon />
             </button>
             <button type="button" className="slides-edit" onClick={editCurrentFrame} title={`Adjust this slide's frame (${EDIT_SHORTCUT})`}>
               <FrameIcon />

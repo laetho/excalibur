@@ -28,11 +28,14 @@ const TRAIL_WIDTH = 2.5
 
 type Point = { x: number; y: number; t: number }
 
-export default function LaserPointer() {
+export default function LaserPointer({ enabled }: { enabled: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const pointsRef = useRef<Point[]>([])
   const rafRef = useRef(0)
   const sizeRef = useRef({ width: 0, height: 0 })
+  const enabledRef = useRef(enabled)
+  enabledRef.current = enabled
+  const hideRef = useRef<() => void>(() => {})
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -120,8 +123,10 @@ export default function LaserPointer() {
       const ctx = canvas.getContext('2d')
       if (ctx) ctx.clearRect(0, 0, sizeRef.current.width, sizeRef.current.height)
     }
+    hideRef.current = hide
 
     const onMove = (event: PointerEvent) => {
+      if (!enabledRef.current) return
       const rect = parent.getBoundingClientRect()
       const x = event.clientX - rect.left
       const y = event.clientY - rect.top
@@ -148,6 +153,12 @@ export default function LaserPointer() {
       observer.disconnect()
     }
   }, [])
+
+  // Toggling the laser off clears the dot and stops the loop; toggling it back on
+  // simply lets the next pointer move redraw it.
+  useEffect(() => {
+    if (!enabled) hideRef.current()
+  }, [enabled])
 
   return <canvas ref={canvasRef} className="slides-laser" aria-hidden="true" />
 }

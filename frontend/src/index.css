@@ -3955,7 +3955,8 @@ body:has(.default-sidebar) .slides-toggle {
 
 .slides-nav,
 .slides-edit,
-.slides-exit {
+.slides-exit,
+.slides-laser-toggle {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3974,16 +3975,25 @@ body:has(.default-sidebar) .slides-toggle {
 
 .slides-nav svg,
 .slides-edit svg,
-.slides-exit svg {
+.slides-exit svg,
+.slides-laser-toggle svg {
   width: 18px;
   height: 18px;
 }
 
 .slides-nav:hover:not(:disabled),
 .slides-edit:hover,
-.slides-exit:hover {
+.slides-exit:hover,
+.slides-laser-toggle:hover {
   background: var(--accent);
   color: var(--accent-text);
+}
+
+/* The laser toggle: highlighted while on, muted while off. */
+.slides-laser-toggle.active {
+  border-color: var(--frame-purple);
+  color: var(--frame-purple);
+  background: color-mix(in srgb, var(--frame-purple) 18%, transparent);
 }
 
 /* Editing a frame is the secondary of the two exits, so it stays quiet until

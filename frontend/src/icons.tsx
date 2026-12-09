@@ -283,6 +283,16 @@ export function StopIcon(props: IconProps) {
   )
 }
 
+/** A laser pointer: a dot with a widening beam, for the presenter's laser toggle. */
+export function LaserIcon(props: IconProps) {
+  return (
+    <Icon data-icon="laser" {...props}>
+      <circle cx="4.5" cy="12" r="2" fill="currentColor" stroke="none" />
+      <path d="M7 12 L21 9 M7 12 L21 15" />
+    </Icon>
+  )
+}
+
 /**
  * The Excalibur mark (excalibur.svg) redrawn for small sizes: heavier strokes, and the finest details (grip
  * wrap, inner frame, crossguard gem) left out so it stays legible at 20–24px. Line art in `currentColor`
