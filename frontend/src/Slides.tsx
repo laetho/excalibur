@@ -157,7 +157,7 @@ export default function Slides({
   const [presenting, setPresenting] = useState(false)
   const [current, setCurrent] = useState(0)
   /** Whether the local laser pointer is shown while presenting. */
-  const [laserOn, setLaserOn] = useState(true)
+  const [laserOn, setLaserOn] = useState(false)
   const slidesRef = useRef(slides)
   slidesRef.current = slides
   const transitionRef = useRef(transition)
