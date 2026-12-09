@@ -238,19 +238,30 @@ func (s *Store) clientFor(sourceID string) (*natsClient, error) {
 
 const connectionNoticeID = "nats-connection"
 
-// syncConnectionNotice keeps one notice per connected server in step with its
-// connection state. Reconnecting is unlimited, so without this an unreachable
-// cluster would only ever show up as publishes quietly failing. It reports
-// whether any notice changed.
+// syncConnectionNotice keeps one notice for the active source's server in step
+// with its connection state. Reconnecting is unlimited, so without this an
+// unreachable cluster would only ever show up as publishes quietly failing. It
+// reports whether any notice changed.
+//
+// Only the server backing the active source is relevant to what the user is
+// doing. When the active source is local, no NATS connection is relevant, so a
+// dropped server must not raise a blocking alert while the user works on local
+// boards.
 func (s *Store) syncConnectionNotice() bool {
 	wanted := map[string]string{}
-	for _, config := range s.prefs.NatsServers {
-		client := s.takeClient(config.ID)
-		if client == nil {
-			continue // never dialled, so there is no state to report
-		}
-		if issue := client.connectionIssue(); issue != "" {
-			wanted[connectionNoticeID+":"+config.ID] = fmt.Sprintf("Reconnecting to %s: %s", config.Name, issue)
+	if !s.isLocal() {
+		id := strings.TrimPrefix(s.activeSource, "nats:")
+		if client := s.takeClient(id); client != nil {
+			if issue := client.connectionIssue(); issue != "" {
+				name := id
+				for _, config := range s.prefs.NatsServers {
+					if config.ID == id {
+						name = config.Name
+						break
+					}
+				}
+				wanted[connectionNoticeID+":"+id] = fmt.Sprintf("Reconnecting to %s: %s", name, issue)
+			}
 		}
 	}
 	changed := false

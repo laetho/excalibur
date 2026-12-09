@@ -2128,6 +2128,32 @@ func TestSyncConnectionNoticeTracksConnectionState(t *testing.T) {
 	}
 }
 
+func TestSyncConnectionNoticeIgnoresDroppedServerOnLocalSource(t *testing.T) {
+	store := testStore(t)
+	store.activeSource = localSourceID
+	store.prefs.NatsServers = []NatsServerConfig{{ID: "a", Name: "Work"}}
+	client := &natsClient{config: NatsServerConfig{ID: "a", Name: "Work"}, conn: testConn(t, false)}
+	store.setClient("a", client)
+
+	client.markDisconnected(errors.New("no route to host"))
+	if store.syncConnectionNotice() {
+		t.Fatal("a dropped server must not raise a notice while the active source is local")
+	}
+	if len(store.alerts) != 0 {
+		t.Fatalf("alerts = %+v, want none while on a local source", store.alerts)
+	}
+
+	// A stale notice left over from a previous NATS source must be cleared when
+	// the active source is local.
+	store.alerts = []Notice{{ID: connectionNoticeID + ":a", Title: "NATS connection", Message: "Reconnecting to Work: no route to host"}}
+	if !store.syncConnectionNotice() {
+		t.Fatal("a stale NATS notice must be cleared when the active source is local")
+	}
+	if len(store.alerts) != 0 {
+		t.Fatalf("alerts = %+v, want the stale notice cleared", store.alerts)
+	}
+}
+
 func TestDetailsStaleSkipsUnchangedBackgroundBoards(t *testing.T) {
 	store := testStore(t)
 	board := Board{ID: "board", Modified: time.Unix(100, 0), Size: 42}
