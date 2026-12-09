@@ -31,6 +31,7 @@ import {
   type SlideRegion,
   type SlideTransition,
 } from './slideUtils'
+import LaserPointer from './LaserPointer'
 
 /** The smallest framing box the editor allows, in screen pixels. */
 const MIN_FRAMING_PX = 32
@@ -932,6 +933,7 @@ export default function Slides({
       {/* Full-canvas presenter overlay. */}
       {presenting && (
         <div className="slides-presenter" role="dialog" aria-modal="true" aria-label="Presenting slides">
+          <LaserPointer />
           <div className="slides-presenter-bar">
             <span className="slides-presenter-count">
               {current + 1} / {slides.length}

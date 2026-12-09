@@ -3918,6 +3918,14 @@ body:has(.default-sidebar) .slides-toggle {
   cursor: none;
 }
 
+/* The laser pointer canvas: fills the presenter, never intercepts the pointer,
+   and sits first in the overlay so the counter and controls paint above it. */
+.slides-laser {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .slides-presenter-bar {
   pointer-events: none; /* display-only */
   position: absolute;
