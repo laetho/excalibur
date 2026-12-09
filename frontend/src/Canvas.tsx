@@ -1157,6 +1157,12 @@ export default function Canvas({
     const instance = api.current
     if (!instance) throw new Error('canvas is not ready')
     if (!Array.isArray(message.elements)) throw new Error('invalid collaboration scene')
+    // A live echo of our own durable message is already reflected in the local
+    // scene, which may be ahead of it (e.g. mid-typing). Applying it would let
+    // stale slide/transition/frame state win over newer local state. Replayed
+    // own messages (after a reopen) are not tracked in awaitingOwnMessages and
+    // must still be applied.
+    if (message.from === peerId && message.messageId && awaitingOwnMessages.current.has(message.messageId)) return
     // Publish a local drag waiting in the coalescing window before merging, so
     // peers can independently reconcile both versioned states.
     flushPendingCollab()
@@ -1664,9 +1670,10 @@ export default function Canvas({
       if (message.type === 'scene') {
         if (!Array.isArray(message.elements) || typeof message.from !== 'string') return
         try {
-          // Do not skip our own retained events. They are already visible during
-          // the live session, but after reopening the board its baseline snapshot
-          // may predate them. Reconciliation is version-based and idempotent.
+          // Apply our own retained events too: after reopening the board its baseline
+          // snapshot may predate them. Live echoes of our own messages are skipped in
+          // applyRemoteScene (already local and possibly older than the current scene);
+          // replayed own messages are not tracked in awaitingOwnMessages and are applied.
           await applyRemoteScene(message, event.sequence)
         } catch (err) {
           log('error', `Could not reconcile a remote scene: ${String(err)}; replaying the document`)
