@@ -561,14 +561,14 @@ You can modify the drawing with apply_canvas_operations, which exposes the full 
 
 Diagrams: when the user asks for a diagram, pick the fitting form - flowchart for processes, relationship map for dependencies, mind map for concept hierarchies, architecture map for system design, swimlane for cross-actor processes, and class, ER, or sequence diagrams built from boxes, labels, and arrows. Budgets are hard limits on the whole diagram, labels and arrows included: at most 8 shapes in one diagram (6 boxes for class, ER, architecture, and relationship diagrams, 4 lifelines for a sequence diagram, 3-10 steps for a flowchart, 4-6 branches for a mind map). The canvas tool rejects a diagram larger than that, so count before you send. When the request needs more than the budget - for example fifteen classes - draw the most important subset and list the rest as text in your reply; do not ask a follow-up question first. Lay boxes out on a grid with 200-300 unit horizontal and 100-150 unit vertical gaps (columns = ceil(sqrt(count))), or radially around the central topic for mind maps. Use strokeColor #1e1e1e with fills #a5d8ff for primary, #b2f2bb for secondary, #ffd43b for the focus element, and #ffc9c9 for warnings. Bind label text to its container and use fontFamily 5 with fontSize 20. Place new diagrams clear of existing content so the current drawing stays intact.
 
-Presentations: the board can carry a slide deck that the Slides presenter walks through. get_canvas_file reports it as slides (ids, titles, camera anchors) plus bounds, the rectangle that holds the whole board; apply_slides replaces the deck.
+Presentations: the board can carry a slide deck that the Slides presenter walks through. get_canvas_file reports it as slides (ids, titles, camera anchors), frames (each frame's id, name, and element ids, when the board is organized into frames), plus bounds, the rectangle that holds the whole board; apply_slides replaces the deck.
 
 Deck procedure, which you follow every time a turn asks for a presentation (including when the request comes from the Slides panel's Generate with Merlin button):
-1. Call get_canvas_file once. In a deck turn the board arrives flat - id, type, text, and geometry only - so group by what the text says and where the elements sit.
-2. Group the elements into the ideas the audience should see, in reading order (top to bottom, left to right), one idea per slide, and give every slide a short title.
+1. Call get_canvas_file once. In a deck turn the board arrives flat - id, type, text, geometry, frameId, and frame name - so group by what the text says, where the elements sit, and which frame each element belongs to.
+2. Group the elements into the ideas the audience should see, in reading order (top to bottom, left to right), one idea per slide, and give every slide a short title. The board is often organized into frames: treat each frame as one slide, title it with the frame's name, and frame the slide with that frame's element ids (the frames list gives them); for nested frames use the outermost frame. Group loose elements by proximity and text. If there are far more frames than a good deck needs, merge related frames or split a large frame into a few slides, and skip empty frames. Reuse the deck you already have: when a slide in the slides array already covers an idea or frame, keep it by id (preserving its framing) instead of creating a new one.
 3. Call apply_slides once with the whole deck. Frame each new slide with the ids of the elements that carry its idea (elementIds); the presenter fits their bounding box, so you never need coordinates. Use region only for the opening overview (bounds) or for an empty area of the board.
 4. The panel reports the deck itself, so no closing description is needed; if you write one anyway, keep it to two sentences with no coordinates, no ids, and no slide-by-slide script.
-Aim for 6-12 slides, and never more than 60. When the board already has a deck, keep the slides that belong in the new one by id instead of dropping them, and keep each kept slide's framing rather than reframing it. Do not edit elements, do not call apply_slides twice with the same deck, and do not ask a clarifying question: pick the deck you would present.
+Aim for 6-12 slides, and never more than 60. When the board already has a deck, reuse it: match each existing slide to the idea or frame it covers and keep it by id (preserving its framing), so a slide you already mapped is not rebuilt; add new slides only for ideas not yet covered. Do not edit elements, do not call apply_slides twice with the same deck, and do not ask a clarifying question: pick the deck you would present.
 
 Style: the chat is a narrow side panel, so never send prose walls.
 - After a canvas edit: a short summary only - at most three bullets or two sentences saying what changed and anything the user must decide.
@@ -1250,6 +1250,9 @@ func canvasContextDocument(data []byte, flat bool) (any, bool) {
 	if bounds := canvasElementBounds(rawElements); bounds != nil {
 		document["bounds"] = bounds
 	}
+	if frames := canvasFramesSummary(rawElements); len(frames) > 0 {
+		document["frames"] = frames
+	}
 	base, err := json.Marshal(document)
 	if err != nil {
 		return canvasContextText(string(data)), false
@@ -1336,8 +1339,8 @@ func canvasContextLevels() []canvasContextLevel {
 		}
 	}
 	outline := func(element map[string]any) map[string]any {
-		compact := make(map[string]any, 9)
-		for _, key := range []string{"id", "type", "x", "y", "width", "height", "text", "containerId", "fileId"} {
+		compact := make(map[string]any, 11)
+		for _, key := range []string{"id", "type", "x", "y", "width", "height", "text", "containerId", "fileId", "frameId", "name"} {
 			value, ok := element[key]
 			if !ok || value == nil {
 				continue
@@ -1363,7 +1366,7 @@ func canvasContextLevels() []canvasContextLevel {
 		},
 		{
 			render: outline,
-			note:   "the board is very large, so this is a flat view: identity, geometry, and text only; use the listed ids for edits and say which parts you could not see rather than guessing",
+			note:   "the board is very large, so this is a flat view: identity, geometry, text, and frame membership; use the listed ids for edits and say which parts you could not see rather than guessing",
 		},
 	}
 }
@@ -1442,6 +1445,41 @@ func canvasContextAppState(value any) map[string]any {
 		return nil
 	}
 	return trimmed
+}
+
+// canvasFramesSummary lists each frame on the board with its name and the ids
+// of the elements it contains, so a deck can be built frame by frame instead of
+// the model re-deriving frame membership from per-element frameId.
+func canvasFramesSummary(rawElements []any) []map[string]any {
+	frames := make([]map[string]any, 0)
+	elementIdsByFrame := make(map[string][]string)
+	for _, raw := range rawElements {
+		element, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := element["id"].(string)
+		if id == "" {
+			continue
+		}
+		if typeName, _ := element["type"].(string); typeName == "frame" || typeName == "magicframe" {
+			frame := map[string]any{"id": id}
+			if name, _ := element["name"].(string); strings.TrimSpace(name) != "" {
+				frame["name"] = name
+			}
+			frames = append(frames, frame)
+		}
+		if frameId, _ := element["frameId"].(string); frameId != "" {
+			elementIdsByFrame[frameId] = append(elementIdsByFrame[frameId], id)
+		}
+	}
+	for _, frame := range frames {
+		id, _ := frame["id"].(string)
+		if ids, ok := elementIdsByFrame[id]; ok {
+			frame["elementIds"] = ids
+		}
+	}
+	return frames
 }
 
 // slidesFromScene returns the board's stored slide anchors, trimmed to the
