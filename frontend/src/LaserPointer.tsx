@@ -56,8 +56,14 @@ export default function LaserPointer() {
     const resize = () => {
       const rect = parent.getBoundingClientRect()
       const dpr = window.devicePixelRatio || 1
+      // The backing store is device-pixel sized, but the canvas must display at
+      // the overlay's CSS size. Without this, the canvas renders at dpr× the
+      // overlay, so the dot lands at (x*dpr, y*dpr) and never follows the mouse,
+      // and the oversized canvas spills over the toolbar and other UI.
       canvas.width = Math.max(1, Math.round(rect.width * dpr))
       canvas.height = Math.max(1, Math.round(rect.height * dpr))
+      canvas.style.width = `${rect.width}px`
+      canvas.style.height = `${rect.height}px`
       sizeRef.current = { width: rect.width, height: rect.height }
       const ctx = canvas.getContext('2d')
       if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
