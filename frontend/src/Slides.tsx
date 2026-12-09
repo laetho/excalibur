@@ -654,6 +654,9 @@ export default function Slides({
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'e') {
         event.preventDefault()
         editCurrentFrame()
+      } else if (event.key.toLowerCase() === 'l') {
+        event.preventDefault()
+        setLaserOn((on) => !on)
       } else if (event.key === 'ArrowRight' || event.key === 'ArrowDown' || event.key === ' ') {
         event.preventDefault()
         goTo(Math.min(currentRef.current + 1, slidesRef.current.length - 1))
@@ -953,7 +956,7 @@ export default function Slides({
               type="button"
               className={`slides-laser-toggle${laserOn ? ' active' : ''}`}
               onClick={() => setLaserOn((on) => !on)}
-              title={laserOn ? 'Hide the laser pointer' : 'Show the laser pointer'}
+              title={laserOn ? 'Hide the laser pointer (L)' : 'Show the laser pointer (L)'}
               aria-label={laserOn ? 'Hide the laser pointer' : 'Show the laser pointer'}
               aria-pressed={laserOn}
             >
